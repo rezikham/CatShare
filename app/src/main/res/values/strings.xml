@@ -43,6 +43,7 @@
     <string name="send_ok">Sending completed</string>
     <string name="app_busy_toast">Executing other sending/receiving tasks</string>
     <string name="scanning_desc">Scanning for recipients</string>
+    <string name="looking_for_device">Looking for %1$s…</string>
     <string name="choose_recipient">Choose recipients</string>
     <string name="no_file_shared">No file shared or failed to read contents</string>
     <string name="unknown">Unknown</string>
@@ -56,6 +57,9 @@
     <string name="log_capture_failed">Failed to capture logs</string>
     <string name="share_log">Share log</string>
     <string name="share_log_chooser">Share CatShare log</string>
+    <string-array name="xposed_scope">
+        <item>com.android.intentresolver</item>
+    </string-array>
     <string name="capture_logs">Capture Logs</string>
     <string name="capture_logs_desc">Capture debug logs for troubleshooting</string>
     <string name="expand_for_details">Expand this notification for details</string>

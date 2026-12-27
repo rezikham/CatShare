@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Direct Share targets: recent/favorite 互传联盟 devices. -->
+    <share-target android:targetClass="moe.reimu.catshare.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="moe.reimu.catshare.category.DEVICE_SHARE_TARGET" />
+    </share-target>
+</shortcuts>

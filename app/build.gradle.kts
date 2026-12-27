@@ -118,6 +118,9 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
 
+    // Provided by LSPosed/Vector at runtime when the module is enabled in the share sheet.
+    compileOnly("de.robv.android.xposed:api:82")
+
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
 }

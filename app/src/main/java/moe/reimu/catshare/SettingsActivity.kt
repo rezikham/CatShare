@@ -11,25 +11,34 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,67 +91,78 @@ fun SettingsActivityContent() {
         mutableStateOf(settings.autoAccept)
     }
 
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(text = stringResource(R.string.title_activity_settings)) },
-            actions = {
-                IconButton(onClick = {
-                    val nameValue = deviceNameValue
-                    if (nameValue.isNotBlank()) {
-                        settings.deviceName = nameValue
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            TopAppBar(
+                title = { Text(text = stringResource(R.string.title_activity_settings)) },
+                actions = {
+                    FilledIconButton(onClick = {
+                        val nameValue = deviceNameValue
+                        if (nameValue.isNotBlank()) {
+                            settings.deviceName = nameValue
+                        }
+
+                        val normalizedManualMac = AppSettings.normalizeMacAddress(manualMacValue)
+                        if (manualMacValue.isNotBlank() && normalizedManualMac == null) {
+                            Toast.makeText(
+                                context,
+                                R.string.manual_mac_address_invalid,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@FilledIconButton
+                        }
+
+                        settings.manualMacAddress = normalizedManualMac ?: ""
+                        settings.verbose = verboseValue
+                        settings.autoAccept = autoAcceptValue
+
+                        activity?.finish()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check, contentDescription = "Save"
+                        )
                     }
-
-                    val normalizedManualMac = AppSettings.normalizeMacAddress(manualMacValue)
-                    if (manualMacValue.isNotBlank() && normalizedManualMac == null) {
-                        Toast.makeText(
-                            context,
-                            R.string.manual_mac_address_invalid,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        return@IconButton
-                    }
-
-                    settings.manualMacAddress = normalizedManualMac ?: ""
-                    settings.verbose = verboseValue
-                    settings.autoAccept = autoAcceptValue
-
-                    activity?.finish()
-                }) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check, contentDescription = "Save"
-                    )
-                }
-            })
-    }) { innerPadding ->
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+            )
+        }
+    ) { innerPadding ->
         val listState = rememberLazyListState()
 
         LazyColumn(
-            modifier = Modifier.padding(innerPadding),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
             state = listState,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp
+            ),
         ) {
             item {
                 DefaultCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
                         OutlinedTextField(
                             value = deviceNameValue,
                             onValueChange = { deviceNameValue = it },
                             label = { Text(stringResource(R.string.device_name)) },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
-                }
-            }
-            item {
-                DefaultCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
                         OutlinedTextField(
                             value = manualMacValue,
                             onValueChange = { manualMacValue = it },
                             label = { Text(stringResource(R.string.manual_mac_address)) },
                             singleLine = true,
                             isError = manualMacError,
+                            shape = MaterialTheme.shapes.medium,
                             supportingText = {
                                 if (manualMacError) {
                                     Text(stringResource(R.string.manual_mac_address_invalid))
@@ -157,35 +177,23 @@ fun SettingsActivityContent() {
             }
             item {
                 DefaultCard {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.verbose_name),
-                            style = MaterialTheme.typography.titleMedium,
+                    Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.auto_accept_name),
+                            subtitle = null,
+                            checked = autoAcceptValue,
+                            onCheckedChange = { autoAcceptValue = it },
                         )
-                        Spacer(modifier = Modifier.weight(1.0f))
-                        Switch(checked = verboseValue, onCheckedChange = {
-                            verboseValue = it
-                        })
-                    }
-                }
-            }
-            item {
-                DefaultCard {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.auto_accept_name),
-                            style = MaterialTheme.typography.titleMedium,
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant,
                         )
-                        Spacer(modifier = Modifier.weight(1.0f))
-                        Switch(checked = autoAcceptValue, onCheckedChange = {
-                            autoAcceptValue = it
-                        })
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.verbose_name),
+                            subtitle = stringResource(R.string.verbose_desc),
+                            checked = verboseValue,
+                            onCheckedChange = { verboseValue = it },
+                        )
                     }
                 }
             }
@@ -229,21 +237,69 @@ fun SettingsActivityContent() {
                     }.start()
                 }) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BugReport,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(R.string.capture_logs),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
                                 text = stringResource(R.string.capture_logs_desc),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
