@@ -3,4 +3,13 @@ package moe.reimu.catshare.models
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class DeviceInfo(val state: Int, val key: String?, val mac: String, val catShare: Int? = null)
+data class DeviceInfo(
+    val state: Int,
+    val key: String?,
+    val mac: String,
+    val catShare: Int? = null,
+    /** Receiver's LAN IPv4 address, if it is on a Wi-Fi network reachable by the phone. */
+    val lanIp: String? = null,
+    /** Receiver explicitly asked to use the direct LAN path (catshare receive --lan). */
+    val preferLan: Boolean = false
+)

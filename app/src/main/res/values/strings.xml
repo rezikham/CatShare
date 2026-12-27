@@ -54,6 +54,8 @@
     <string name="manual_mac_address_desc">Optional. Supported formats: 00:11:22:33:44:55, 001122334455, 00-11-22-33-44-55. Case-insensitive.</string>
     <string name="manual_mac_address_invalid">Invalid MAC address, please enter 6 bytes in hexadecimal form.</string>
     <string name="log_capture_failed">Failed to capture logs</string>
+    <string name="share_log">Share log</string>
+    <string name="share_log_chooser">Share CatShare log</string>
     <string name="capture_logs">Capture Logs</string>
     <string name="capture_logs_desc">Capture debug logs for troubleshooting</string>
     <string name="expand_for_details">Expand this notification for details</string>

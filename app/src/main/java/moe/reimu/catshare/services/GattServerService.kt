@@ -169,6 +169,8 @@ class GattServerService : Service() {
                     port = p2pInfo.port,
                     key = null,
                     catShare = BuildConfig.VERSION_CODE,
+                    freq = p2pInfo.freq,
+                    lanIp = p2pInfo.lanIp,
                 )
             }
             startService(P2pReceiverService.getIntent(this@GattServerService, p2pInfo))

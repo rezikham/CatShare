@@ -8,6 +8,7 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
@@ -16,8 +17,9 @@ import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelUuid
-import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -87,21 +89,42 @@ class ShareActivity : ComponentActivity() {
         }
 
         val fileInfos = try {
-            if (intent.action == Intent.ACTION_SEND) {
-                @Suppress("DEPRECATION") val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                if (uri != null) {
-                    listOf(uri).mapNotNull { extractFileInfo(it) }
-                } else {
-                    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                    listOf(
-                        FileInfo(
-                            Uri.EMPTY, "", "", 0, text
-                        )
-                    )
+            when (intent.action) {
+                Intent.ACTION_SEND -> {
+                    @Suppress("DEPRECATION")
+                    val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                        ?: intent.clipData?.let { clip ->
+                            if (clip.itemCount > 0) clip.getItemAt(0).uri else null
+                        }
+                    if (uri != null) {
+                        listOfNotNull(extractFileInfoSafe(uri))
+                    } else {
+                        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                        if (text != null) {
+                            listOf(
+                                FileInfo(
+                                    Uri.EMPTY,
+                                    "shared.txt",
+                                    "text/plain",
+                                    text.toByteArray().size.toLong(),
+                                    text
+                                )
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    }
                 }
-            } else {
-                @Suppress("DEPRECATION") val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                uris?.mapNotNull { extractFileInfo(it) } ?: emptyList()
+                else -> {
+                    @Suppress("DEPRECATION")
+                    val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: intent.clipData?.let { clip ->
+                            (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                        }
+                        ?: emptyList()
+                    uris.distinct().mapNotNull { extractFileInfoSafe(it) }
+                }
             }
         } catch (e: Throwable) {
             Log.e("ShareActivity", "Failed to extract file info", e)
@@ -128,31 +151,99 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    private fun extractFileInfo(uri: Uri): FileInfo? {
+    private fun extractFileInfoSafe(uri: Uri): FileInfo? = try {
+        extractFileInfo(uri)
+    } catch (e: Throwable) {
+        Log.w(TAG, "Skipping $uri: cannot read its metadata", e)
+        null
+    }
+
+    /**
+     * Reads name, size and MIME type without assuming the content provider answers
+     * every column: unknown extensions like `.hdbest` often have a null MIME type,
+     * and some providers omit size or name entirely. Anything missing falls back to
+     * URI/extension-derived values so any file can still be sent.
+     */
+    private fun extractFileInfo(uri: Uri): FileInfo {
         val cr = contentResolver
-        val proj = arrayOf(
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.SIZE
-        )
-        return cr.query(uri, proj, null, null)?.use {
-            if (it.moveToFirst()) {
-                val mimeIndex = it.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
-                FileInfo(
-                    uri,
-                    it.getString(it.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)),
-                    if (mimeIndex < 0) {
-                        "application/octet-stream"
-                    } else {
-                        it.getString(mimeIndex)
-                    },
-                    it.getLong(it.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)),
-                    null
-                )
-            } else {
+        // Only content:// URIs are accepted: this activity is exported, so opening
+        // arbitrary file:// paths would let other apps make us read our own files.
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            throw IllegalArgumentException("unsupported URI: $uri")
+        }
+
+        var cursorName: String? = null
+        var cursorSize: Long? = null
+        try {
+            val proj = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+            cr.query(uri, proj, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        cursorName = cursor.getString(nameIdx)
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        cursorSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Metadata query failed for $uri", e)
+        }
+
+        val name = sanitizeFileName(cursorName)
+            ?: sanitizeFileName(
+                uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+            )
+            ?: "file"
+
+        var size = cursorSize?.takeIf { it >= 0 }
+        if (size == null) {
+            size = try {
+                cr.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.length >= 0) afd.length else null
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Cannot read the size of $uri", e)
                 null
             }
         }
+
+        return FileInfo(
+            uri,
+            name,
+            resolveMimeType(uri, name),
+            size?.coerceAtLeast(0L) ?: 0L,
+            null
+        )
+    }
+
+    private fun sanitizeFileName(raw: String?): String? {
+        val cleaned = raw
+            ?.replace('/', '_')
+            ?.replace('\\', '_')
+            ?.replace("\u0000", "")
+            ?.trim()
+        return cleaned?.takeIf { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    private fun resolveMimeType(uri: Uri, name: String): String {
+        fun clean(value: String?): String? =
+            value?.trim()?.takeIf { it.isNotEmpty() && !it.endsWith("/*") }
+
+        val fromResolver = try {
+            contentResolver.getType(uri)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Cannot resolve MIME type for $uri", e)
+            null
+        }
+        clean(fromResolver)?.let { return it }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext.isNotEmpty()) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        }
+        return "application/octet-stream"
     }
 }
 
@@ -244,6 +335,7 @@ fun deviceScanner(): List<DiscoveredDevice> {
                 var deviceName: String? = null
                 var brandId: Byte? = null
                 var senderId: String? = null
+                var homeFreq: Int? = null
 
                 for ((uuid, data) in record.serviceData.entries) {
                     when (data.size) {
@@ -255,6 +347,10 @@ fun deviceScanner(): List<DiscoveredDevice> {
                             val arr = buf.array()
                             supports5Ghz = arr[2].toInt() == 1
                             brandId = arr[3]
+                            // Bytes 2..4: receiver's home Wi-Fi frequency hint (MHz, LE)
+                            val freq = (data[2].toInt() and 0xff) or
+                                ((data[3].toInt() and 0xff) shl 8)
+                            if (freq in 2400..7200) homeFreq = freq
                         }
 
                         27 -> {
@@ -289,7 +385,7 @@ fun deviceScanner(): List<DiscoveredDevice> {
                 }
 
                 val newDevice = DiscoveredDevice(
-                    result.device, senderId, deviceName, brand, supports5Ghz
+                    result.device, senderId, deviceName, brand, supports5Ghz, homeFreq
                 )
                 var replaced = false
                 synchronized(devicesLock) {

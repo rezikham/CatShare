@@ -61,9 +61,11 @@ import moe.reimu.catshare.MyApplication
 import moe.reimu.catshare.R
 import moe.reimu.catshare.exceptions.CancelledByUserException
 import moe.reimu.catshare.exceptions.ExceptionWithMessage
+import moe.reimu.catshare.LogShareActivity
 import moe.reimu.catshare.models.P2pInfo
 import moe.reimu.catshare.models.ReceivedFile
 import moe.reimu.catshare.models.WebSocketMessage
+import moe.reimu.catshare.utils.TransferLog
 import moe.reimu.catshare.utils.NotificationUtils
 import moe.reimu.catshare.utils.ProgressCounter
 import moe.reimu.catshare.utils.TAG
@@ -203,7 +205,7 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private fun createContentValues(file: File): ContentValues {
-        val extension = file.extension
+        val extension = file.extension.lowercase()
         val mimeType = if (extension.isNotEmpty()) {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
         } else null
@@ -294,12 +296,16 @@ class P2pReceiverService : BaseP2pService() {
         var text = getString(R.string.preparing)
 
         if (processedSize != null) {
-            val progress = 100.0 * (processedSize.toDouble() / totalSize.toDouble())
-            n.setProgress(100, progress.toInt(), false)
-
             val f1 = Formatter.formatShortFileSize(this, processedSize)
-            val f2 = Formatter.formatShortFileSize(this, totalSize)
-            text = "$f1 / $f2 | ${progress.toInt()}%"
+            if (totalSize > 0) {
+                val progress = (100.0 * processedSize / totalSize).toInt().coerceIn(0, 100)
+                n.setProgress(100, progress, false)
+                val f2 = Formatter.formatShortFileSize(this, totalSize)
+                text = "$f1 / $f2 | $progress%"
+            } else {
+                n.setProgress(0, 0, true)
+                text = f1
+            }
         } else {
             n.setProgress(0, 0, true)
         }
@@ -350,11 +356,13 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private fun createFailedNotification(exception: Throwable?): Notification {
+        TransferLog.recordError(this, exception)
         if (AppSettings(this).verbose && exception != null) {
             return createNotificationBuilder(R.drawable.ic_warning)
                 .setContentTitle(getString(R.string.recv_fail))
                 .setContentText(getString(R.string.expand_for_details))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(exception.stackTraceToString()))
+                .addAction(createShareLogAction())
                 .setAutoCancel(true).build()
         }
         return createNotificationBuilder(R.drawable.ic_warning)
@@ -372,8 +380,20 @@ class P2pReceiverService : BaseP2pService() {
                     getString(R.string.noti_send_interrupted)
                 }
             )
+            .addAction(createShareLogAction())
             .setAutoCancel(true).build()
     }
+
+    private fun createShareLogAction() = NotificationCompat.Action.Builder(
+        R.drawable.ic_share,
+        getString(R.string.share_log),
+        PendingIntent.getActivity(
+            this,
+            13,
+            Intent(this, LogShareActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    ).build()
 
     @SuppressLint("MissingPermission")
     private fun updateNotification(n: Notification) {

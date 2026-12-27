@@ -14,4 +14,8 @@ data class P2pInfo(
     val port: Int,
     val key: String? = null,
     val catShare: Int? = null,
+    /** Operating frequency (MHz) of the Wi-Fi Direct group, so the receiver can scan only that channel. */
+    val freq: Int? = null,
+    /** Phone's home-Wi-Fi IPv4 address, for a direct LAN path that avoids Wi-Fi Direct. */
+    val lanIp: String? = null,
 ) : Parcelable

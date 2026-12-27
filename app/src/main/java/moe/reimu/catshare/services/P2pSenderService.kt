@@ -57,10 +57,12 @@ import moe.reimu.catshare.R
 import moe.reimu.catshare.exceptions.ExceptionWithMessage
 import moe.reimu.catshare.models.DeviceInfo
 import moe.reimu.catshare.models.P2pInfo
+import moe.reimu.catshare.LogShareActivity
 import moe.reimu.catshare.models.TaskInfo
 import moe.reimu.catshare.models.WebSocketMessage
 import moe.reimu.catshare.utils.BleUtils
 import moe.reimu.catshare.utils.DeviceUtils
+import moe.reimu.catshare.utils.TransferLog
 import moe.reimu.catshare.utils.JsonWithUnknownKeys
 import moe.reimu.catshare.utils.NotificationUtils
 import moe.reimu.catshare.utils.ShizukuUtils
@@ -75,12 +77,67 @@ import no.nordicsemi.android.kotlin.ble.client.main.callback.ClientBleGatt
 import no.nordicsemi.android.kotlin.ble.core.RealServerDevice
 import no.nordicsemi.android.kotlin.ble.core.data.util.DataByteArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.zip.ZipEntry
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.Deflater
 import java.util.zip.ZipOutputStream
 import kotlin.random.Random
+
+private val ALREADY_COMPRESSED_EXTENSIONS = setOf(
+    "zip", "apk", "7z", "rar", "gz", "tgz", "xz", "bz2", "zst",
+    "jpg", "jpeg", "png", "webp", "gif", "heic", "avif",
+    "mp4", "mkv", "mov", "webm", "avi", "mp3", "m4a", "aac", "flac", "ogg", "opus",
+    "docx", "xlsx", "pptx"
+)
+
+private fun isAlreadyCompressed(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase() in ALREADY_COMPRESSED_EXTENSIONS
+
+/** Home-Wi-Fi IPv4 address of the phone, used only for an optional direct-LAN path. */
+private fun localLanIpv4(): String? {
+    return try {
+        for (iface in NetworkInterface.getNetworkInterfaces()) {
+            if (!iface.isUp || iface.isLoopback || !iface.name.startsWith("wlan")) continue
+            for (addr in iface.inetAddresses) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                    return addr.hostAddress
+                }
+            }
+        }
+        null
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun parseIpv4(s: String): IntArray? {
+    val parts = s.trim().split('.')
+    if (parts.size != 4) return null
+    val out = IntArray(4)
+    for (i in 0..3) {
+        val v = parts[i].toIntOrNull() ?: return null
+        if (v !in 0..255) return null
+        out[i] = v
+    }
+    return out
+}
+
+/** True when both IPv4 addresses are distinct hosts in the same /24. */
+private fun sameSubnet24(a: String, b: String): Boolean {
+    val pa = parseIpv4(a) ?: return false
+    val pb = parseIpv4(b) ?: return false
+    return pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2] &&
+        pa[3] != pb[3] && pa[0] != 127
+}
+
+/** Frequencies that already failed as GO operating channels in this app process. */
+private val failedGroupFreqs = ConcurrentHashMap.newKeySet<Int>()
 
 class P2pSenderService : BaseP2pService() {
     private val binder = LocalBinder()
@@ -311,46 +368,57 @@ class P2pSenderService : BaseP2pService() {
 
                     call.respondOutputStream(ContentType.Application.Zip, HttpStatusCode.OK) {
                         val cr = contentResolver
-                        ZipOutputStream(this).use { zo ->
-                            if (sharedTextContent != null) {
-                                zo.putNextEntry(ZipEntry("0/sharedText.txt"))
-                                zo.write(sharedTextContent.toByteArray(Charsets.UTF_8))
-                                zo.closeEntry()
-                                return@use
-                            }
-
-                            for ((i, rf) in task.files.withIndex()) {
-                                cr.openInputStream(rf.uri)!!.use { ist ->
-                                    zo.putNextEntry(ZipEntry("$i/${rf.name}"))
-
-                                    val buffer = ByteArray(1024 * 1024 * 4)
-                                    while (true) {
-                                        val readLen = ist.read(buffer)
-                                        if (readLen == -1) {
-                                            break
-                                        }
-                                        zo.write(buffer, 0, readLen)
-                                        processedSize += readLen.toLong()
-
-                                        // Update progress if needed
-                                        val now = System.nanoTime()
-                                        val elapsed = TimeUnit.SECONDS.convert(
-                                            now - lastProgressUpdate, TimeUnit.NANOSECONDS
-                                        )
-                                        if (elapsed > 1) {
-                                            updateNotification(
-                                                createProgressNotification(
-                                                    task.id,
-                                                    task.device.name,
-                                                    totalSize,
-                                                    processedSize
-                                                )
-                                            )
-                                            lastProgressUpdate = now
-                                        }
-                                    }
-
+                        // ZipOutputStream emits many tiny deflate chunks; writing them
+                        // straight to Ktor's output stream made the phone send small
+                        // HTTP chunks/TLS records and capped transfers at ~4 MiB/s.
+                        // A 1 MiB buffer coalesces them into few large writes.
+                        BufferedOutputStream(this, 1024 * 1024).use { bos ->
+                            ZipOutputStream(bos).use zipLoop@ { zo ->
+                                if (sharedTextContent != null) {
+                                    zo.putNextEntry(ZipEntry("0/sharedText.txt"))
+                                    zo.write(sharedTextContent.toByteArray(Charsets.UTF_8))
                                     zo.closeEntry()
+                                    return@zipLoop
+                                }
+
+                                val buffer = ByteArray(1024 * 1024 * 4)
+                                for ((i, rf) in task.files.withIndex()) {
+                                    cr.openInputStream(rf.uri)!!.use { ist ->
+                                        if (isAlreadyCompressed(rf.name)) {
+                                            zo.setLevel(Deflater.NO_COMPRESSION)
+                                        } else {
+                                            zo.setLevel(Deflater.DEFAULT_COMPRESSION)
+                                        }
+                                        zo.putNextEntry(ZipEntry("$i/${rf.name}"))
+
+                                        while (true) {
+                                            val readLen = ist.read(buffer)
+                                            if (readLen == -1) {
+                                                break
+                                            }
+                                            zo.write(buffer, 0, readLen)
+                                            processedSize += readLen.toLong()
+
+                                            // Update progress if needed
+                                            val now = System.nanoTime()
+                                            val elapsed = TimeUnit.SECONDS.convert(
+                                                now - lastProgressUpdate, TimeUnit.NANOSECONDS
+                                            )
+                                            if (elapsed > 1) {
+                                                updateNotification(
+                                                    createProgressNotification(
+                                                        task.id,
+                                                        task.device.name,
+                                                        totalSize,
+                                                        processedSize
+                                                    )
+                                                )
+                                                lastProgressUpdate = now
+                                            }
+                                        }
+
+                                        zo.closeEntry()
+                                    }
                                 }
                             }
                         }
@@ -365,92 +433,144 @@ class P2pSenderService : BaseP2pService() {
             val serverPort = httpServer.engine.resolvedConnectors().first().port
             Log.d(TAG, "HTTP server listening on $serverPort")
 
-            val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
-            if (groupInfo != null) {
-                Log.i(TAG, "Removing existing group: $groupInfo")
-                p2pManager.removeGroupSuspend(p2pChannel)
-            }
-
             val ssid = "DIRECT-${DeviceUtils.getRandomChars(8)}"
             val psk = DeviceUtils.getRandomChars(8)
+            val p2pMac = ShizukuUtils.getP2pDeviceAddress(
+                this@P2pSenderService, p2pManager, p2pChannel
+            ) ?: "02:00:00:00:00:00"
+            Log.d(TAG, "Advertised local MAC address: $p2pMac")
 
-            val p2pConfig = WifiP2pConfig.Builder().setGroupOperatingBand(
-                if (task.device.supports5Ghz) {
-                    WifiP2pConfig.GROUP_OWNER_BAND_AUTO
-                } else {
-                    WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
-                }
-            ).setNetworkName(ssid).setPassphrase(psk).enablePersistentMode(false).build()
+            withTimeoutReason(
+                Duration.ofSeconds(15),
+                "BLE operations",
+                R.string.error_bt_failed
+            ) {
+                var gBleClient: ClientBleGatt? = null
+                try {
+                    val bleClient = ClientBleGatt.connect(
+                        this@P2pSenderService,
+                        RealServerDevice(task.device.device),
+                        this@withTimeoutReason,
+                    )
+                    gBleClient = bleClient
 
-            try {
-                groupInfoFuture = CompletableDeferred()
-                p2pManager.createGroupSuspend(p2pChannel, p2pConfig)
-                groupInfoFuture.awaitWithTimeout(
-                    Duration.ofSeconds(5),
-                    "Waiting for P2P group info",
-                    R.string.error_p2p_failed
-                )
+                    bleClient.requestMtu(512)
+                    val services = bleClient.discoverServices()
+                    val p2pService = services.findService(BleUtils.SERVICE_UUID)
+                        ?: throw IllegalStateException("BLE service not found")
+                    val deviceInfoChar =
+                        p2pService.findCharacteristic(BleUtils.CHAR_STATUS_UUID)
+                            ?: throw IllegalStateException("BLE device info char not found")
+                    val p2pInfoChar = p2pService.findCharacteristic(BleUtils.CHAR_P2P_UUID)
+                        ?: throw IllegalStateException("BLE P2P info char not found")
+                    val rdInfo: DeviceInfo =
+                        JsonWithUnknownKeys.decodeFromString(deviceInfoChar.read().value.decodeToString())
+                    Log.i(TAG, "Remote device: $rdInfo")
 
-                val p2pMac = ShizukuUtils.getP2pDeviceAddress(
-                    this@P2pSenderService, p2pManager, p2pChannel
-                ) ?: "02:00:00:00:00:00"
-                Log.d(TAG, "Advertised local MAC address: $p2pMac")
+                    // If the phone and the receiver share the home Wi-Fi subnet, skip
+                    // Wi-Fi Direct entirely and transfer over the home network. This
+                    // avoids both the P2P group (which can drop the phone's STA link)
+                    // and the laptop's radio channel time-slicing.
+                    val localIp = localLanIpv4()
+                    // On Wi-Fi Direct-capable networks (T-Coffee) the AP-relayed LAN path
+                    // measured slower than direct 5 GHz P2P because the AP forwards every
+                    // packet twice; use LAN automatically only for 2.4 GHz-only receivers,
+                    // or when the receiver explicitly requests it (catshare receive --lan).
+                    val useLan = (rdInfo.preferLan || !task.device.supports5Ghz) &&
+                        localIp != null && rdInfo.lanIp != null &&
+                        sameSubnet24(localIp, rdInfo.lanIp)
+                    Log.i(TAG, "local LAN IPv4=$localIp, receiver LAN IPv4=${rdInfo.lanIp}, useLan=$useLan")
 
-                withTimeoutReason(
-                    Duration.ofSeconds(10),
-                    "BLE operations",
-                    R.string.error_bt_failed
-                ) {
-                    var gBleClient: ClientBleGatt? = null
-                    try {
-                        val bleClient = ClientBleGatt.connect(
-                            this@P2pSenderService,
-                            RealServerDevice(task.device.device),
-                            this@withTimeoutReason,
-                        )
-                        gBleClient = bleClient
-
-                        bleClient.requestMtu(512)
-                        val services = bleClient.discoverServices()
-                        val p2pService = services.findService(BleUtils.SERVICE_UUID)
-                            ?: throw IllegalStateException("BLE service not found")
-                        val deviceInfoChar =
-                            p2pService.findCharacteristic(BleUtils.CHAR_STATUS_UUID)
-                                ?: throw IllegalStateException("BLE device info char not found")
-                        val p2pInfoChar = p2pService.findCharacteristic(BleUtils.CHAR_P2P_UUID)
-                            ?: throw IllegalStateException("BLE P2P info char not found")
-                        val rdInfo: DeviceInfo =
-                            JsonWithUnknownKeys.decodeFromString(deviceInfoChar.read().value.decodeToString())
-                        Log.i(TAG, "Remote device: $rdInfo")
-
-                        val cipher = rdInfo.key?.let {
-                            BleSecurity.deriveSessionKey(it)
+                    var groupFreq: Int? = null
+                    if (!useLan) {
+                        val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
+                        if (groupInfo != null) {
+                            Log.i(TAG, "Removing existing group: $groupInfo")
+                            p2pManager.removeGroupSuspend(p2pChannel)
                         }
 
-                        val newP2pInfo = P2pInfo(
-                            id = BleUtils.getSenderId(),
-                            ssid = cipher?.encrypt(ssid) ?: ssid,
-                            psk = cipher?.encrypt(psk) ?: psk,
-                            mac = cipher?.encrypt(p2pMac) ?: p2pMac,
-                            key = if (cipher != null) {
-                                BleSecurity.getEncodedPublicKey()
-                            } else {
-                                null
-                            },
-                            port = serverPort,
-                            catShare = BuildConfig.VERSION_CODE,
-                        )
+                        // Prefer the receiver's home channel so the laptop's single radio
+                        // does not have to time-slice between two channels while the
+                        // transfer runs. If the phone refuses that channel (e.g. DFS),
+                        // fall back to the preferred band.
+                        val band = if (task.device.supports5Ghz) {
+                            WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
+                        } else {
+                            WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
+                        }
+                        fun newConfigBuilder() = WifiP2pConfig.Builder()
+                            .setNetworkName(ssid)
+                            .setPassphrase(psk)
+                            .enablePersistentMode(false)
+                        val attempts = mutableListOf<Pair<WifiP2pConfig, Int?>>()
+                        task.device.homeFreq?.let { freq ->
+                            // A frequency that already failed (e.g. DFS home channel) is
+                            // skipped for the rest of this process lifetime to save setup time.
+                            if (!failedGroupFreqs.contains(freq)) {
+                                attempts += newConfigBuilder()
+                                    .setGroupOperatingFrequency(freq).build() to freq
+                            }
+                        }
+                        attempts += newConfigBuilder().setGroupOperatingBand(band).build() to null
 
-                        p2pInfoChar.write(
-                            DataByteArray(
-                                Json.encodeToString(newP2pInfo).toByteArray()
-                            )
-                        )
-                    } finally {
-                        gBleClient?.close()
+                        var createdGroup: WifiP2pGroup? = null
+                        var lastError: Throwable? = null
+                        for ((config, requestedFreq) in attempts) {
+                            try {
+                                groupInfoFuture = CompletableDeferred()
+                                p2pManager.createGroupSuspend(p2pChannel, config)
+                                createdGroup = groupInfoFuture.awaitWithTimeout(
+                                    Duration.ofSeconds(5),
+                                    "Waiting for P2P group info",
+                                    R.string.error_p2p_failed
+                                )
+                                Log.i(TAG, "Created P2P group on frequency ${createdGroup.frequency}")
+                                break
+                            } catch (e: Throwable) {
+                                lastError = e
+                                if (requestedFreq != null) failedGroupFreqs.add(requestedFreq)
+                                Log.w(TAG, "P2P group creation with requested freq=$requestedFreq failed", e)
+                                try {
+                                    p2pManager.removeGroupSuspend(p2pChannel)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                        val activeGroup = createdGroup
+                            ?: throw (lastError ?: IllegalStateException("Failed to create P2P group"))
+                        groupFreq = activeGroup.frequency.takeIf { it > 0 }
                     }
-                }
 
+                    val cipher = rdInfo.key?.let {
+                        BleSecurity.deriveSessionKey(it)
+                    }
+                    val newP2pInfo = P2pInfo(
+                        id = BleUtils.getSenderId(),
+                        ssid = cipher?.encrypt(ssid) ?: ssid,
+                        psk = cipher?.encrypt(psk) ?: psk,
+                        mac = cipher?.encrypt(p2pMac) ?: p2pMac,
+                        key = if (cipher != null) {
+                            BleSecurity.getEncodedPublicKey()
+                        } else {
+                            null
+                        },
+                        port = serverPort,
+                        catShare = BuildConfig.VERSION_CODE,
+                        freq = groupFreq,
+                        lanIp = if (useLan) localIp else null,
+                    )
+
+                    p2pInfoChar.write(
+                        DataByteArray(
+                            Json.encodeToString(newP2pInfo).toByteArray()
+                        )
+                    )
+                } finally {
+                    gBleClient?.close()
+                }
+            }
+
+            try {
                 val transferJob = async {
                     websocketConnectFuture.awaitWithTimeout(
                         Duration.ofSeconds(10),
@@ -608,23 +728,29 @@ class P2pSenderService : BaseP2pService() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
 
-        val progress = 100.0 * (processedSize.toDouble() / totalSize.toDouble())
-        n.setProgress(100, progress.toInt(), false)
-
         val f1 = Formatter.formatShortFileSize(this, processedSize)
-        val f2 = Formatter.formatShortFileSize(this, totalSize)
-        n.setContentText("$f1 / $f2 | ${progress.toInt()}%")
+        if (totalSize > 0) {
+            val progress = (100.0 * processedSize / totalSize).toInt().coerceIn(0, 100)
+            n.setProgress(100, progress, false)
+            val f2 = Formatter.formatShortFileSize(this, totalSize)
+            n.setContentText("$f1 / $f2 | $progress%")
+        } else {
+            n.setProgress(0, 0, true)
+            n.setContentText(f1)
+        }
 
         return n.build()
     }
 
     private fun createFailedNotification(targetName: String, exception: Throwable?): Notification {
+        TransferLog.recordError(this, exception)
         if (AppSettings(this).verbose && exception != null) {
             return createNotificationBuilder(R.drawable.ic_warning)
                 .setContentTitle(getString(R.string.send_fail))
                 .setSubText(targetName)
                 .setContentText(getString(R.string.expand_for_details))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(exception.stackTraceToString()))
+                .addAction(createShareLogAction())
                 .setAutoCancel(true)
                 .build()
         }
@@ -644,9 +770,21 @@ class P2pSenderService : BaseP2pService() {
                     getString(R.string.noti_send_interrupted)
                 }
             )
+            .addAction(createShareLogAction())
             .setAutoCancel(true)
             .build()
     }
+
+    private fun createShareLogAction() = NotificationCompat.Action.Builder(
+        R.drawable.ic_share,
+        getString(R.string.share_log),
+        PendingIntent.getActivity(
+            this,
+            13,
+            Intent(this, LogShareActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    ).build()
 
     private fun createCompletedNotification(targetName: String) =
         createNotificationBuilder(R.drawable.ic_done)

@@ -10,5 +10,7 @@ data class DiscoveredDevice(
     val id: String,
     val name: String,
     val brand: String?,
-    val supports5Ghz: Boolean
+    val supports5Ghz: Boolean,
+    /** Receiver's home Wi-Fi frequency in MHz, advertised to avoid radio time-slicing. */
+    val homeFreq: Int? = null
 ) : Parcelable
