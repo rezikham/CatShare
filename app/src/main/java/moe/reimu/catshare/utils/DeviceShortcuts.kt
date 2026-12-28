@@ -41,7 +41,10 @@ object DeviceShortcuts {
             ShortcutInfoCompat.Builder(context, shortcutId(dev.key))
                 .setShortLabel(dev.name.take(40))
                 .setLongLabel("Send to ${dev.name.take(60)}")
-                .setIcon(IconCompat.createWithResource(context, R.drawable.ic_device_shortcut))
+                .setIcon(
+                    brandIcon(dev.brand)
+                        ?: IconCompat.createWithResource(context, R.drawable.ic_device_shortcut)
+                )
                 .setIntent(intent)
                 .setLongLived(true)
                 .setCategories(setOf(SHARE_TARGET_CATEGORY))
@@ -56,6 +59,11 @@ object DeviceShortcuts {
         } catch (e: Throwable) {
             Log.w(TAG, "Cannot update sharing shortcuts", e)
         }
+    }
+
+    private fun brandIcon(brand: String?): IconCompat? {
+        val bmp = BrandVisuals.bitmap(brand, 192) ?: return null
+        return IconCompat.createWithBitmap(bmp)
     }
 
     /** Resolves the device behind a Direct Share tap (system shortcut id, or launcher intent). */

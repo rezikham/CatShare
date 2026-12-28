@@ -9,6 +9,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
@@ -49,7 +50,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     };
     private static final int MAX_DEVICES = 4;
     private static final AtomicInteger GENERATION = new AtomicInteger();
-    private static volatile Icon sIcon;
+    private static final java.util.Map<String, Icon> ICONS = new java.util.HashMap<>();
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -215,7 +216,8 @@ public class HookEntry implements IXposedHookLoadPackage {
                 }
             }
             float score = 0.90f - out.size() * 0.01f;
-            out.add(new ChooserTarget(name, getIcon(), score, component, extras));
+            String brand = o.isNull("brand") ? null : o.optString("brand", null);
+            out.add(new ChooserTarget(name, getIcon(brand), score, component, extras));
         }
         return out;
     }
@@ -256,23 +258,52 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
-    private static Icon getIcon() {
-        if (sIcon != null) {
-            return sIcon;
+    private static synchronized Icon getIcon(String brand) {
+        String key = brand == null ? "" : brand.trim().toLowerCase();
+        Icon cached = ICONS.get(key);
+        if (cached != null) {
+            return cached;
         }
         int size = 96;
         Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(Color.parseColor("#3D5AFE"));
+        String wordmark = null;
+        int bg = Color.parseColor("#3D5AFE");
+        int fg = Color.WHITE;
+        switch (key) {
+            case "oppo": wordmark = "oppo"; bg = 0xFF1D8F4E; break;
+            case "realme": wordmark = "realme"; bg = 0xFFFFC915; fg = 0xFF111111; break;
+            case "vivo": wordmark = "vivo"; bg = 0xFF415FFF; break;
+            case "xiaomi": wordmark = "mi"; bg = 0xFFFF6900; break;
+            case "oneplus": wordmark = "1+"; bg = 0xFFEB0028; break;
+            case "meizu": wordmark = "MEIZU"; bg = 0xFF0091FF; break;
+            case "samsung": wordmark = "SAMSUNG"; bg = 0xFF1428A0; break;
+            case "lenovo": wordmark = "Lenovo"; bg = 0xFFE2231A; break;
+            default: break;
+        }
+        p.setColor(bg);
         c.drawCircle(size / 2f, size / 2f, size / 2f - 2, p);
-        p.setColor(Color.WHITE);
-        c.drawRoundRect(new RectF(22, 24, 74, 60), 6, 6, p);
-        p.setColor(Color.parseColor("#3D5AFE"));
-        c.drawRoundRect(new RectF(28, 30, 68, 54), 3, 3, p);
-        p.setColor(Color.WHITE);
-        c.drawRoundRect(new RectF(16, 64, 80, 72), 3, 3, p);
-        sIcon = Icon.createWithBitmap(bmp);
-        return sIcon;
+        if (wordmark != null) {
+            p.setColor(fg);
+            p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            p.setTextAlign(Paint.Align.CENTER);
+            int len = wordmark.length();
+            float scale = len <= 2 ? 0.42f : len <= 4 ? 0.30f : len <= 6 ? 0.235f : 0.19f;
+            p.setTextSize(size * scale);
+            float baseline = size / 2f - (p.descent() + p.ascent()) / 2f;
+            c.drawText(wordmark, size / 2f, baseline, p);
+        } else {
+            // Generic receiver badge: screen + base.
+            p.setColor(Color.WHITE);
+            c.drawRoundRect(new RectF(22, 24, 74, 60), 6, 6, p);
+            p.setColor(bg);
+            c.drawRoundRect(new RectF(28, 30, 68, 54), 3, 3, p);
+            p.setColor(Color.WHITE);
+            c.drawRoundRect(new RectF(16, 64, 80, 72), 3, 3, p);
+        }
+        Icon icon = Icon.createWithBitmap(bmp);
+        ICONS.put(key, icon);
+        return icon;
     }
 }

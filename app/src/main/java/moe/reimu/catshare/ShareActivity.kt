@@ -75,6 +75,7 @@ import moe.reimu.catshare.services.P2pSenderService
 import moe.reimu.catshare.ui.DefaultCard
 import moe.reimu.catshare.ui.theme.CatShareTheme
 import moe.reimu.catshare.utils.BleUtils
+import moe.reimu.catshare.utils.BrandVisuals
 import moe.reimu.catshare.utils.DeviceShortcuts
 import moe.reimu.catshare.utils.KnownDevice
 import moe.reimu.catshare.utils.KnownDevices
@@ -353,23 +354,13 @@ fun ShareActivityContent(files: List<FileInfo>, shortcutTarget: KnownDevice? = n
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (device.brand == null) {
-                                        Icons.Rounded.Devices
-                                    } else {
-                                        Icons.Rounded.PhoneAndroid
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
+                        BrandVisuals.BrandBadge(brand = device.brand) {
+                            Icon(
+                                imageVector = Icons.Rounded.Devices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(24.dp),
+                            )
                         }
                         Spacer(Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
