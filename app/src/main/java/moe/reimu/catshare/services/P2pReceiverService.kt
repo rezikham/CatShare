@@ -757,8 +757,11 @@ class P2pReceiverService : BaseP2pService() {
                         val downloadTotal = downloadRes.headers["Content-Length"]
                             ?.toLongOrNull()?.takeIf { it > 0 } ?: totalSize
                         val half = totalSize / 2
+                        // Keep the temp archive in internal files (not cache): the
+                        // system may evict cache files while a long transfer runs.
+                        val tempDir = File(filesDir, "incoming").apply { mkdirs() }
                         val tempArchive = File(
-                            cacheDir, "incoming-${taskId}-${System.nanoTime()}.zip"
+                            tempDir, "incoming-${taskId}-${System.nanoTime()}.zip"
                         )
                         try {
                             // Read the body directly in the coroutine instead of
@@ -779,6 +782,13 @@ class P2pReceiverService : BaseP2pService() {
                                 }
                             }
                             val copyMs = System.currentTimeMillis() - copyStart
+                            if (!tempArchive.exists() || tempArchive.length() != downloaded) {
+                                Log.e(
+                                    TAG,
+                                    "TEMP_ARCHIVE_MISSING path=$tempArchive exists=${tempArchive.exists()} " +
+                                        "length=${tempArchive.length()} expected=$downloaded"
+                                )
+                            }
                             val extractStart = System.currentTimeMillis()
                             var lastProgressNs = 0L
                             val received = saveArchiveFile(tempArchive) { done ->
