@@ -86,6 +86,8 @@ import moe.reimu.catshare.utils.requestGroupInfo
 import moe.reimu.catshare.utils.sendStatusIgnoreException
 import okhttp3.ConnectionPool
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -752,7 +754,10 @@ class P2pReceiverService : BaseP2pService() {
                             }
                         }
 
-                        ZipInputStream(ist).use { zipStream ->
+                        // BufferedInputStream batches Ktor's channel reads: ZipInputStream
+                        // otherwise pulls tiny chunks through toInputStream(), making every
+                        // read a blocking coroutine bridge call.
+                        ZipInputStream(BufferedInputStream(ist, 4 * 1024 * 1024)).use { zipStream ->
                             saveArchive(zipStream, progress)
                         }
                     }
@@ -910,13 +915,14 @@ class P2pReceiverService : BaseP2pService() {
                         ?: throw RuntimeException("Failed to open ${entryFile.name}")
                     val buffer = ByteArray(1024 * 1024 * 4)
 
-                    os.use {
+                    // Buffer MediaStore writes; writes from ZipInputStream can be tiny.
+                    BufferedOutputStream(os, 4 * 1024 * 1024).use { out ->
                         while (true) {
                             val readLen = zipStream.read(buffer)
                             if (readLen == -1) {
                                 break
                             }
-                            os.write(buffer, 0, readLen)
+                            out.write(buffer, 0, readLen)
 
                             processedSize += readLen.toLong()
                             progress.update(processedSize)
