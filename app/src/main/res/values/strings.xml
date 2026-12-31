@@ -99,6 +99,13 @@
     <string name="transfer_cancelled">Transfer cancelled</string>
     <string name="shared_text">Shared text</string>
     <string name="file_count">%1$d files</string>
+    <string name="transfer_summary">Summary</string>
+    <string name="summary_files">Files</string>
+    <string name="summary_size">Total size</string>
+    <string name="summary_time">Time</string>
+    <string name="summary_speed">Average speed</string>
+    <string name="summary_saved_to">Saved to %1$s</string>
+    <string name="summary_line">Total %1$s • %2$s • %3$s/s</string>
     <string name="manufacturer">Manufacturer</string>
     <string name="manufacturer_desc">Brand shown to Xiaomi / realme and other official 互传联盟 apps when they receive your share</string>
 </resources>

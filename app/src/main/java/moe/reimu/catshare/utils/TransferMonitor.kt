@@ -113,6 +113,7 @@ object TransferMonitor {
         val cur = _state.value ?: return
         _state.value = cur.copy(
             phase = TransferPhase.COMPLETED,
+            finishedAtMs = System.currentTimeMillis(),
             transferredBytes = if (cur.totalBytes > 0) cur.totalBytes else cur.transferredBytes,
             speedBytesPerSec = 0,
             receivedFiles = receivedFiles,
@@ -127,6 +128,7 @@ object TransferMonitor {
         val cur = _state.value ?: return
         _state.value = cur.copy(
             phase = TransferPhase.FAILED,
+            finishedAtMs = System.currentTimeMillis(),
             speedBytesPerSec = 0,
             message = message,
         )
@@ -137,6 +139,7 @@ object TransferMonitor {
         val cur = _state.value ?: return
         _state.value = cur.copy(
             phase = TransferPhase.CANCELLED,
+            finishedAtMs = System.currentTimeMillis(),
             speedBytesPerSec = 0,
             cancelledByRemote = !local,
             message = message,

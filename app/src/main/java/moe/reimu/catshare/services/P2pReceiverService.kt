@@ -84,6 +84,10 @@ import moe.reimu.catshare.utils.sendStatusIgnoreException
 import okhttp3.ConnectionPool
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
 import java.security.SecureRandom
 import java.time.Duration
 import java.util.concurrent.TimeUnit
@@ -346,10 +350,19 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private fun createCompletedNotification(
-        senderName: String, receivedFiles: List<ReceivedFile>, isPartial: Boolean
+        senderName: String,
+        receivedFiles: List<ReceivedFile>,
+        isPartial: Boolean,
+        summaryLine: String? = null,
     ): Notification {
-        val style = NotificationCompat.BigTextStyle()
-            .bigText(receivedFiles.take(5).joinToString("\n") { it.name })
+        val details = buildString {
+            append(receivedFiles.take(5).joinToString("\n") { it.name })
+            if (summaryLine != null) {
+                append("\n\n")
+                append(summaryLine)
+            }
+        }
+        val style = NotificationCompat.BigTextStyle().bigText(details)
         val builder =
             createNotificationBuilder(R.drawable.ic_done).setContentTitle(getString(R.string.recv_ok))
                 .setSubText(senderName).setAutoCancel(true).setContentText(
@@ -435,44 +448,63 @@ class P2pReceiverService : BaseP2pService() {
             }
         }
 
-        if (p2pInfo.ssid.isBlank() || p2pInfo.psk.isEmpty()) {
-            throw ExceptionWithMessage(
-                "P2pInfo has an empty SSID or passphrase",
-                IllegalArgumentException("passphrase must be non-empty"),
-                R.string.error_p2p_failed
-            )
-        }
+        // Direct LAN fast path: when the sender advertises a reachable IPv4 on
+        // the same /24 as the phone's home Wi-Fi, skip Wi-Fi Direct entirely.
+        val senderLanIp = p2pInfo.lanIp
+        val localLanIp = localLanIpv4()
+        val useLan = senderLanIp != null && localLanIp != null &&
+            sameSubnet24(localLanIp, senderLanIp) &&
+            lanReachable(senderLanIp, p2pInfo.port)
+        Log.i(
+            TAG,
+            "local LAN IPv4=$localLanIp, sender LAN IPv4=$senderLanIp, useLan=$useLan"
+        )
 
-        val p2pConfig = WifiP2pConfig.Builder()
-            .setNetworkName(p2pInfo.ssid)
-            .setPassphrase(p2pInfo.psk)
-            .build()
+        val p2pConfig = if (!useLan) {
+            if (p2pInfo.ssid.isBlank() || p2pInfo.psk.isEmpty()) {
+                throw ExceptionWithMessage(
+                    "P2pInfo has an empty SSID or passphrase",
+                    IllegalArgumentException("passphrase must be non-empty"),
+                    R.string.error_p2p_failed
+                )
+            }
+            WifiP2pConfig.Builder()
+                .setNetworkName(p2pInfo.ssid)
+                .setPassphrase(p2pInfo.psk)
+                .build()
+        } else null
 
         client.use { client ->
-            p2pFuture = CompletableDeferred()
-            val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
-            if (groupInfo != null) {
-                Log.i(TAG, "A P2P group already exists, trying to remove")
-                p2pManager.removeGroupSuspend(p2pChannel)
-            }
-            p2pManager.connectSuspend(p2pChannel, p2pConfig)
             var rootRoute: moe.reimu.catshare.utils.P2pRoute? = null
             try {
-                val (wifiP2pInfo, wifiP2pGroup) = p2pFuture.awaitWithTimeout(
-                    Duration.ofSeconds(10), "Waiting for P2P connect", R.string.error_p2p_failed
-                )
+                val hostAddress: String = if (useLan) {
+                    Log.i(TAG, "Using direct LAN path to $senderLanIp:${p2pInfo.port}")
+                    senderLanIp!!
+                } else {
+                    p2pFuture = CompletableDeferred()
+                    val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
+                    if (groupInfo != null) {
+                        Log.i(TAG, "A P2P group already exists, trying to remove")
+                        p2pManager.removeGroupSuspend(p2pChannel)
+                    }
+                    p2pManager.connectSuspend(p2pChannel, p2pConfig!!)
+                    val (wifiP2pInfo, _) = p2pFuture.awaitWithTimeout(
+                        Duration.ofSeconds(10), "Waiting for P2P connect", R.string.error_p2p_failed
+                    )
 
-                // When the phone keeps another network as default, app sockets are
-                // routed away from 192.168.49.1. Prefer a P2P Network from
-                // ConnectivityManager; on devices that do not expose one, add a
-                // root route as a fallback.
-                val gatewayAddress = wifiP2pInfo.groupOwnerAddress?.hostAddress
-                if (gatewayAddress != null && P2pRouting.findP2pNetwork(this@P2pReceiverService) == null) {
-                    rootRoute = P2pRouting.addRootRoute(this@P2pReceiverService, gatewayAddress)
-                    Log.i(TAG, "P2P routing: ${P2pRouting.describeNetwork(this@P2pReceiverService)}, rootRoute=$rootRoute")
+                    // When the phone keeps another network as default, app sockets are
+                    // routed away from 192.168.49.1. Prefer a P2P Network from
+                    // ConnectivityManager; on devices that do not expose one, add a
+                    // root route as a fallback.
+                    val gatewayAddress = wifiP2pInfo.groupOwnerAddress?.hostAddress
+                    if (gatewayAddress != null && P2pRouting.findP2pNetwork(this@P2pReceiverService) == null) {
+                        rootRoute = P2pRouting.addRootRoute(this@P2pReceiverService, gatewayAddress)
+                        Log.i(TAG, "P2P routing: ${P2pRouting.describeNetwork(this@P2pReceiverService)}, rootRoute=$rootRoute")
+                    }
+                    gatewayAddress ?: throw IllegalStateException("No P2P group owner address")
                 }
 
-                val hostPort = "${wifiP2pInfo.groupOwnerAddress.hostAddress}:${p2pInfo.port}"
+                val hostPort = "${hostAddress}:${p2pInfo.port}"
 
                 val sendRequestFuture = CompletableDeferred<JSONObject>()
                 val statusFuture = CompletableDeferred<Pair<Int, String>>()
@@ -598,9 +630,23 @@ class P2pReceiverService : BaseP2pService() {
                             receivedFiles = files,
                             partial = files.size != fileCount
                         )
+                        val st = TransferMonitor.state.value
+                        val bytesDone = maxOf(st?.totalBytes ?: 0L, st?.transferredBytes ?: 0L)
+                        val elapsedMs = ((st?.finishedAtMs ?: 0L) - (st?.startedAtMs ?: 0L))
+                            .coerceAtLeast(1L)
+                        val summaryLine = if (st != null && bytesDone > 0) {
+                            val secs = elapsedMs / 1000.0
+                            val avgSpeed = (bytesDone * 1000.0 / elapsedMs).toLong()
+                            getString(
+                                R.string.summary_line,
+                                Formatter.formatShortFileSize(this@P2pReceiverService, bytesDone),
+                                formatDurationShort(secs),
+                                Formatter.formatShortFileSize(this@P2pReceiverService, avgSpeed)
+                            )
+                        } else null
                         notificationManager.notify(
                             Random.nextInt(), createCompletedNotification(
-                                senderName, files, files.size != fileCount
+                                senderName, files, files.size != fileCount, summaryLine
                             )
                         )
                         received.set(true)
@@ -689,8 +735,10 @@ class P2pReceiverService : BaseP2pService() {
                     }
                 }
             } finally {
-                p2pManager.removeGroup(p2pChannel, null)
-                p2pManager.cancelConnect(p2pChannel, null)
+                if (!useLan) {
+                    p2pManager.removeGroup(p2pChannel, null)
+                    p2pManager.cancelConnect(p2pChannel, null)
+                }
                 rootRoute?.let { P2pRouting.removeRootRoute(it) }
             }
         }
@@ -845,5 +893,61 @@ class P2pReceiverService : BaseP2pService() {
                     .putExtra("taskId", taskId)
             )
         }
+    }
+}
+
+/** Home-Wi-Fi IPv4 address of the phone, used for the direct-LAN receive path. */
+private fun localLanIpv4(): String? {
+    return try {
+        for (iface in NetworkInterface.getNetworkInterfaces()) {
+            if (!iface.isUp || iface.isLoopback || !iface.name.startsWith("wlan")) continue
+            for (addr in iface.inetAddresses) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                    return addr.hostAddress
+                }
+            }
+        }
+        null
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun parseIpv4(s: String): IntArray? {
+    val parts = s.trim().split('.')
+    if (parts.size != 4) return null
+    val out = IntArray(4)
+    for (i in 0..3) {
+        val v = parts[i].toIntOrNull() ?: return null
+        if (v !in 0..255) return null
+        out[i] = v
+    }
+    return out
+}
+
+private fun sameSubnet24(a: String, b: String): Boolean {
+    val pa = parseIpv4(a) ?: return false
+    val pb = parseIpv4(b) ?: return false
+    return pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2] &&
+        pa[3] != pb[3] && pa[0] != 127
+}
+
+private fun lanReachable(ip: String, port: Int): Boolean {
+    return try {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(ip, port), 600)
+            true
+        }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+private fun formatDurationShort(seconds: Double): String {
+    val s = seconds.coerceAtLeast(0.0)
+    return if (s >= 60) {
+        "${(s / 60).toInt()}m ${(s % 60).toInt()}s"
+    } else {
+        "%.1fs".format(s)
     }
 }

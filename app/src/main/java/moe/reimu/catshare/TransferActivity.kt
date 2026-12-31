@@ -359,6 +359,9 @@ private fun CompletedTransfer(state: TransferState, context: Context, onClose: (
         )
     }
     TransferInfoCard(state)
+    if (received && !state.isText) {
+        CompletedSummaryCard(state)
+    }
     if (received && state.receivedFiles.isNotEmpty()) {
         Button(
             onClick = { openReceived(context, state.receivedFiles) },
@@ -383,6 +386,49 @@ private fun CompletedTransfer(state: TransferState, context: Context, onClose: (
     } else {
         Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.done))
+        }
+    }
+}
+
+@Composable
+private fun CompletedSummaryCard(state: TransferState) {
+    val context = LocalContext.current
+    val elapsedMs = (state.finishedAtMs - state.startedAtMs).coerceAtLeast(1L)
+    val bytes = maxOf(state.totalBytes, state.transferredBytes)
+    val avgSpeed = if (bytes > 0) bytes * 1000L / elapsedMs else 0L
+    val fmt = { value: Long -> Formatter.formatShortFileSize(context, value) }
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text(
+                text = stringResource(R.string.transfer_summary),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                Metric(
+                    if (state.fileCount > 0) state.fileCount.toString() else "1",
+                    stringResource(R.string.summary_files),
+                )
+                Metric(fmt(bytes), stringResource(R.string.summary_size))
+                Metric(formatDuration(elapsedMs / 1000.0), stringResource(R.string.summary_time))
+                Metric("${fmt(avgSpeed)}/s", stringResource(R.string.summary_speed))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.summary_saved_to, "Downloads/CatShare"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -541,6 +587,17 @@ private fun Metric(value: String, label: String) {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+private fun formatDuration(seconds: Double): String {
+    val s = seconds.coerceAtLeast(0.0)
+    return if (s >= 60) {
+        val mins = (s / 60).toInt()
+        val secs = (s % 60).toInt()
+        "${mins}m ${secs}s"
+    } else {
+        "%.1fs".format(s)
     }
 }
 

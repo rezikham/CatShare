@@ -24,6 +24,7 @@ data class TransferState(
     val transferredBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
     val startedAtMs: Long = System.currentTimeMillis(),
+    val finishedAtMs: Long = 0L,
     val localTaskId: Int? = null,
     val message: String? = null,
     val cancelledByRemote: Boolean = false,
