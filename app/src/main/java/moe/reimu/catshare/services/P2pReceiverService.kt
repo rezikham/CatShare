@@ -430,6 +430,14 @@ class P2pReceiverService : BaseP2pService() {
             }
         }
 
+        if (p2pInfo.ssid.isBlank() || p2pInfo.psk.isEmpty()) {
+            throw ExceptionWithMessage(
+                "P2pInfo has an empty SSID or passphrase",
+                IllegalArgumentException("passphrase must be non-empty"),
+                R.string.error_p2p_failed
+            )
+        }
+
         val p2pConfig = WifiP2pConfig.Builder()
             .setNetworkName(p2pInfo.ssid)
             .setPassphrase(p2pInfo.psk)
