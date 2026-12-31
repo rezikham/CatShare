@@ -27,6 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import moe.reimu.catshare.ui.DefaultCard
 import moe.reimu.catshare.ui.theme.CatShareTheme
+import moe.reimu.catshare.utils.DeviceUtils
 import java.io.File
 
 class SettingsActivity : ComponentActivity() {
@@ -91,6 +96,10 @@ fun SettingsActivityContent() {
         mutableStateOf(settings.autoAccept)
     }
 
+    var manufacturerValue by remember {
+        mutableStateOf(settings.manufacturerId)
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
@@ -116,6 +125,7 @@ fun SettingsActivityContent() {
                         settings.manualMacAddress = normalizedManualMac ?: ""
                         settings.verbose = verboseValue
                         settings.autoAccept = autoAcceptValue
+                        settings.manufacturerId = manufacturerValue
 
                         activity?.finish()
                     }) {
@@ -171,6 +181,10 @@ fun SettingsActivityContent() {
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
+                        )
+                        ManufacturerDropdown(
+                            value = manufacturerValue,
+                            onValueChange = { manufacturerValue = it },
                         )
                     }
                 }
@@ -268,6 +282,47 @@ fun SettingsActivityContent() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManufacturerDropdown(
+    value: Int,
+    onValueChange: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+    ) {
+        OutlinedTextField(
+            value = DeviceUtils.manufacturerName(value),
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text(stringResource(R.string.manufacturer)) },
+            supportingText = { Text(stringResource(R.string.manufacturer_desc)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            DeviceUtils.manufacturerOptions.forEach { (id, name) ->
+                DropdownMenuItem(
+                    text = { Text(name) },
+                    onClick = {
+                        onValueChange(id)
+                        expanded = false
+                    },
+                )
             }
         }
     }

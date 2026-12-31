@@ -35,6 +35,13 @@ class AppSettings(private val context: Context) {
             prefs.edit { putBoolean("autoAccept", value) }
         }
 
+    /** Brand id advertised in the BLE service-data UUID so other brands recognize us. */
+    var manufacturerId: Int
+        get() = prefs.getInt("manufacturerId", 0)
+        set(value) {
+            prefs.edit { putInt("manufacturerId", value) }
+        }
+
     companion object {
         fun normalizeMacAddress(value: String?): String? {
             if (value == null) {

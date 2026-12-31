@@ -259,16 +259,20 @@ class GattServerService : Service() {
     fun startAdv() {
         val advertiser = btAdvertiser ?: return
 
+        // The service-data UUID encodes 5 GHz capability (high byte) and the
+        // manufacturer brand id (low byte), e.g. 0000011e for Xiaomi. Official
+        // 互传联盟 apps decode it to show the sender's brand instead of "unknown".
+        val manufacturerId = AppSettings(this@GattServerService).manufacturerId and 0xff
+        val serviceDataUuid = String.format(
+            "0000%02x%02x-0000-1000-8000-00805f9b34fb",
+            1,
+            manufacturerId,
+        )
         val advData = AdvertiseData.Builder().apply {
             addServiceUuid(ParcelUuid(BleUtils.ADV_SERVICE_UUID))
             addServiceData(
-                ParcelUuid.fromString(
-                    String.format(
-                        "000001ff-0000-1000-8000-00805f9b34fb",
-                        java.lang.Byte.valueOf(0),
-                        java.lang.Byte.valueOf(0),
-                    )
-                ), Arrays.copyOfRange(BleUtils.RANDOM_DATA, 0, 6)
+                ParcelUuid.fromString(serviceDataUuid),
+                Arrays.copyOfRange(BleUtils.RANDOM_DATA, 0, 6)
             )
         }.build()
         val scanRespData = AdvertiseData.Builder().apply {

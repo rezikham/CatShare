@@ -44,6 +44,22 @@ object DeviceUtils {
         }
     }
 
+    /** Selectable manufacturer identities advertised to other 互传联盟 devices. */
+    val manufacturerOptions: List<Pair<Int, String>> = listOf(
+        0 to "CatShare (default)",
+        30 to "Xiaomi",
+        10 to "OPPO",
+        11 to "realme",
+        20 to "vivo",
+        41 to "OnePlus",
+        50 to "Meizu",
+        70 to "Samsung",
+        100 to "Lenovo",
+    )
+
+    fun manufacturerName(id: Int): String =
+        manufacturerOptions.firstOrNull { it.first == id }?.second ?: manufacturerOptions.first().second
+
     fun getRandomChars(len: Int): String {
         val sb = StringBuilder()
         val rand = Random()
