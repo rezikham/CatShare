@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.Collections
@@ -59,6 +60,39 @@ object P2pRouting {
             Log.w(TAG, "Cannot enumerate networks", e)
             null
         }
+    }
+
+    /**
+     * Linux sender's fixed IPv6 address `<P2P /64 prefix>::38`, using the
+     * prefix Android assigned to the p2p interface. Lets the GO reach the
+     * Linux client without IPv4 DHCP/ARP.
+     */
+    fun p2pPeerIpv6(): String? {
+        try {
+            val ifs = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (intf in Collections.list(ifs)) {
+                if (!intf.isUp) continue
+                val name = intf.name
+                if (!name.startsWith("p2p") || name.startsWith("p2p-dev")) continue
+                for (addr in Collections.list(intf.inetAddresses)) {
+                    if (addr !is Inet6Address) continue
+                    if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) continue
+                    val b = addr.address
+                    if (b.size != 16) continue
+                    val first = b[0].toInt() and 0xff
+                    if (!((first and 0xfe) == 0xfc || first == 0x20)) continue
+                    val out = ByteArray(16)
+                    System.arraycopy(b, 0, out, 0, 8)
+                    out[15] = 0x38
+                    val peer = java.net.InetAddress.getByAddress(out).hostAddress
+                    Log.i(TAG, "P2P IPv6 peer $peer (from $name)")
+                    return peer
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Cannot derive P2P IPv6 peer", e)
+        }
+        return null
     }
 
     private fun hasP2pNetwork(context: Context): Boolean = findP2pNetwork(context) != null

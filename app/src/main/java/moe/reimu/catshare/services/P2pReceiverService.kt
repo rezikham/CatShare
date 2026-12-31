@@ -558,6 +558,8 @@ class P2pReceiverService : BaseP2pService() {
                                 }
                                 delay(200)
                             }
+                            val v6 = P2pRouting.p2pPeerIpv6()
+                            if (v6 != null) clientIp = v6
                             Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
                             delay(300)
                             break
@@ -593,7 +595,11 @@ class P2pReceiverService : BaseP2pService() {
                     rootRoute = P2pRouting.addRootRoute(this@P2pReceiverService, hostAddress)
                     Log.i(TAG, "P2P routing: ${P2pRouting.describeNetwork(this@P2pReceiverService)}, rootRoute=$rootRoute")
                 }
-                val hostPort = "${hostAddress}:${p2pInfo.port}"
+                val hostPort = if (hostAddress.contains(':')) {
+                    "[${hostAddress}]:${p2pInfo.port}"
+                } else {
+                    "${hostAddress}:${p2pInfo.port}"
+                }
 
                 val sendRequestFuture = CompletableDeferred<JSONObject>()
                 val statusFuture = CompletableDeferred<Pair<Int, String>>()
