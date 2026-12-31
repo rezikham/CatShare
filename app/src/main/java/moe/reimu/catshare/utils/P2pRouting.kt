@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.Collections
 import java.net.Socket
+import okhttp3.Dns
 import javax.net.SocketFactory
 
 /**
@@ -91,6 +92,49 @@ object P2pRouting {
             }
         } catch (e: Throwable) {
             Log.w(TAG, "Cannot derive P2P IPv6 peer", e)
+        }
+        return null
+    }
+
+    /**
+     * Scoped IPv6 link-local Inet6Address of the Linux sender (fe80::38 on the
+     * p2p interface). Link-local NDP works from the phone GO even when its
+     * IPv4 ARP/DHCP and the RA /64 route to the client fail.
+     */
+    fun p2pPeerLinkLocal(): Inet6Address? {
+        try {
+            val name = p2pInterfaceName() ?: return null
+            val nif = NetworkInterface.getByName(name) ?: return null
+            val bytes = ByteArray(16)
+            bytes[0] = 0xfe.toByte()
+            bytes[1] = 0x80.toByte()
+            bytes[15] = 0x38
+            val addr = Inet6Address.getByAddress("p2p-peer", bytes, nif)
+            Log.i(TAG, "P2P link-local peer ${addr.hostAddress}%$name")
+            return addr
+        } catch (e: Throwable) {
+            Log.w(TAG, "Cannot build P2P link-local peer", e)
+            return null
+        }
+    }
+
+    fun p2pDns(): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addr = p2pPeerLinkLocal()
+            return if (addr != null) listOf(addr) else emptyList()
+        }
+    }
+
+    private fun p2pInterfaceName(): String? {
+        try {
+            val ifs = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (intf in Collections.list(ifs)) {
+                if (!intf.isUp) continue
+                val name = intf.name
+                if (name.startsWith("p2p") && !name.startsWith("p2p-dev")) return name
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Cannot enumerate P2P interfaces", e)
         }
         return null
     }

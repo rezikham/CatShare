@@ -451,6 +451,8 @@ class P2pReceiverService : BaseP2pService() {
                     // devices yields EHOSTUNREACH for group clients.
                     if (!p2pInfo.receiverGo) {
                         socketFactory(P2pSocketFactory(this@P2pReceiverService))
+                    } else {
+                        dns(P2pRouting.p2pDns())
                     }
                     sslSocketFactory(sslContext.socketFactory, tm)
                     hostnameVerifier { _, _ -> true }
@@ -558,8 +560,9 @@ class P2pReceiverService : BaseP2pService() {
                                 }
                                 delay(200)
                             }
-                            val v6 = P2pRouting.p2pPeerIpv6()
-                            if (v6 != null) clientIp = v6
+                            // Connect over IPv6 link-local (fe80::38) resolved by
+                            // P2pRouting.p2pDns() with the p2p interface scope.
+                            clientIp = "p2p-peer"
                             Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
                             delay(300)
                             break
