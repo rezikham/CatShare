@@ -440,7 +440,7 @@ class P2pReceiverService : BaseP2pService() {
                     val tm = FakeTrustManager()
                     sslContext.init(null, arrayOf(tm), SecureRandom())
 
-                    connectTimeout(3, TimeUnit.SECONDS)
+                    connectTimeout(5, TimeUnit.SECONDS)
                     connectionPool(
                         ConnectionPool(5, 10, TimeUnit.SECONDS)
                     )
@@ -543,8 +543,10 @@ class P2pReceiverService : BaseP2pService() {
                             }
                             if (!ip.isNullOrBlank()) clientIp = ip
                             Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
-                            // Give the Linux client a moment to configure its static IP.
-                            delay(600)
+                            // WifiP2pGroup lists the client while it is still associating;
+                            // give the Linux client time to finish association and configure
+                            // its static IP before connecting to it.
+                            delay(2500)
                             break
                         }
                         delay(200)
