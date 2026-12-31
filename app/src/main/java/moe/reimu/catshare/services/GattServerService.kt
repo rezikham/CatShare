@@ -173,6 +173,8 @@ class GattServerService : Service() {
                     freq = p2pInfo.freq,
                     lanIp = p2pInfo.lanIp,
                     receiverGo = p2pInfo.receiverGo,
+                    auth = p2pInfo.auth,
+                    certFp = p2pInfo.certFp,
                 )
             }
             startService(P2pReceiverService.getIntent(this@GattServerService, p2pInfo))
