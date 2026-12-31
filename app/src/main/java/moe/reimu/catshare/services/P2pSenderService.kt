@@ -376,6 +376,10 @@ class P2pSenderService : BaseP2pService() {
 
                     var processedSize = 0L
                     var lastProgressUpdate = 0L
+                    var lastNotificationUpdate = System.nanoTime()
+                    updateNotification(
+                        createProgressNotification(task.id, task.device.name, totalSize, 0L)
+                    )
 
                     call.respondOutputStream(ContentType.Application.Zip, HttpStatusCode.OK) {
                         val cr = contentResolver
@@ -418,6 +422,17 @@ class P2pSenderService : BaseP2pService() {
                                                     totalSize
                                                 )
                                                 lastProgressUpdate = now
+                                                if (now - lastNotificationUpdate >= 1_000_000_000L) {
+                                                    updateNotification(
+                                                        createProgressNotification(
+                                                            task.id,
+                                                            task.device.name,
+                                                            totalSize,
+                                                            processedSize
+                                                        )
+                                                    )
+                                                    lastNotificationUpdate = now
+                                                }
                                             }
                                         }
 
@@ -660,6 +675,7 @@ class P2pSenderService : BaseP2pService() {
                 )
             } catch (e: CancelledByUserException) {
                 Log.i(TAG, "Cancelled by user")
+                TransferLog.recordError(this@P2pSenderService, e)
                 TransferMonitor.cancel(
                     local = !e.isRemote,
                     message = getString(
@@ -673,6 +689,7 @@ class P2pSenderService : BaseP2pService() {
                 )
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to process task", e)
+                TransferLog.recordError(this@P2pSenderService, e)
                 TransferMonitor.fail(e.userMessage(this@P2pSenderService, getString(R.string.send_fail)))
                 notificationManager.notify(
                     Random.nextInt(),
@@ -738,6 +755,33 @@ class P2pSenderService : BaseP2pService() {
             .addAction(createCancelSendingAction(taskId))
             .setOngoing(true).build()
 
+    private fun createProgressNotification(
+        taskId: Int,
+        targetName: String,
+        totalSize: Long,
+        processedSize: Long
+    ): Notification {
+        val n = createNotificationBuilder(R.drawable.ic_upload_file)
+            .setContentTitle(getString(R.string.sending))
+            .setSubText(targetName)
+            .addAction(createCancelSendingAction(taskId))
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+
+        val f1 = Formatter.formatShortFileSize(this, processedSize)
+        if (totalSize > 0) {
+            val progress = (100.0 * processedSize / totalSize).toInt().coerceIn(0, 100)
+            n.setProgress(100, progress, false)
+            val f2 = Formatter.formatShortFileSize(this, totalSize)
+            n.setContentText("$f1 / $f2 | $progress%")
+        } else {
+            n.setProgress(0, 0, true)
+            n.setContentText(f1)
+        }
+
+        return n.build()
+    }
+
     private fun createFailedNotification(targetName: String, exception: Throwable?): Notification {
         TransferLog.recordError(this, exception)
         if (AppSettings(this).verbose && exception != null) {
@@ -788,6 +832,11 @@ class P2pSenderService : BaseP2pService() {
             .setSubText(targetName)
             .setAutoCancel(true)
             .build()
+
+    @SuppressLint("MissingPermission")
+    private fun updateNotification(n: Notification) {
+        notificationManager.notify(NotificationUtils.SENDER_FG_ID, n)
+    }
 
     companion object {
         private const val ACTION_VERSION_NEGOTIATION = "versionNegotiation"

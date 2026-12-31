@@ -188,6 +188,7 @@ class P2pReceiverService : BaseP2pService() {
                 runReceive(info, localTaskId)
             } catch (e: CancelledByUserException) {
                 Log.i(TAG, "Cancelled by user")
+                TransferLog.recordError(this@P2pReceiverService, e)
                 TransferMonitor.cancel(
                     local = !e.isRemote,
                     message = getString(
@@ -201,6 +202,7 @@ class P2pReceiverService : BaseP2pService() {
                 )
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to process task", e)
+                TransferLog.recordError(this@P2pReceiverService, e)
                 TransferMonitor.fail(
                     e.userMessage(this@P2pReceiverService, getString(R.string.recv_fail))
                 )
@@ -301,6 +303,42 @@ class P2pReceiverService : BaseP2pService() {
         if (textContent != null) {
             n.setStyle(NotificationCompat.BigTextStyle().bigText(textContent))
         }
+
+        return n.build()
+    }
+
+    private fun createProgressNotification(
+        taskId: Int, senderName: String, totalSize: Long, processedSize: Long?
+    ): Notification {
+        val cancelIntent = PendingIntent.getBroadcast(
+            this,
+            taskId,
+            Intent(ACTION_CANCEL_RECEIVING).apply { putExtra("taskId", taskId) },
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val n =
+            createNotificationBuilder(R.drawable.ic_downloading).setContentTitle(getString(R.string.receiving))
+                .setSubText(senderName)
+                .addAction(R.drawable.ic_close, getString(android.R.string.cancel), cancelIntent)
+                .setOngoing(true).setOnlyAlertOnce(true)
+        var text = getString(R.string.preparing)
+
+        if (processedSize != null) {
+            val f1 = Formatter.formatShortFileSize(this, processedSize)
+            if (totalSize > 0) {
+                val progress = (100.0 * processedSize / totalSize).toInt().coerceIn(0, 100)
+                n.setProgress(100, progress, false)
+                val f2 = Formatter.formatShortFileSize(this, totalSize)
+                text = "$f1 / $f2 | $progress%"
+            } else {
+                n.setProgress(0, 0, true)
+                text = f1
+            }
+        } else {
+            n.setProgress(0, 0, true)
+        }
+        n.setContentText(text)
 
         return n.build()
     }
@@ -501,13 +539,29 @@ class P2pReceiverService : BaseP2pService() {
                         return@async
                     }
 
+                    updateNotification(
+                        createProgressNotification(
+                            localTaskId, senderName, totalSize, null
+                        )
+                    )
+
                     val downloadUrl = "https://${hostPort}/download?taskId=${taskId}"
+                    var lastNotificationUpdate = System.nanoTime()
 
                     val files = client.prepareGet(downloadUrl).execute { downloadRes ->
                         val ist = downloadRes.bodyAsChannel().toInputStream()
 
                         val progress = ProgressCounter(totalSize) { total, processed ->
                             TransferMonitor.updateProgress(processed, total)
+                            val now = System.nanoTime()
+                            if (now - lastNotificationUpdate >= 1_000_000_000L) {
+                                updateNotification(
+                                    createProgressNotification(
+                                        localTaskId, senderName, total, processed
+                                    )
+                                )
+                                lastNotificationUpdate = now
+                            }
                         }
 
                         ZipInputStream(ist).use { zipStream ->
