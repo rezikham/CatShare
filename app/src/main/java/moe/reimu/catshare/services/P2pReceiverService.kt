@@ -446,7 +446,12 @@ class P2pReceiverService : BaseP2pService() {
                     )
                     // Route through the Wi-Fi Direct network even when the phone keeps
                     // its regular Wi-Fi/cellular connection as the default network.
-                    socketFactory(P2pSocketFactory(this@P2pReceiverService))
+                    // When we are the group owner, the default routing already sends
+                    // 192.168.49.x via p2p0; binding to the P2P network's table on some
+                    // devices yields EHOSTUNREACH for group clients.
+                    if (!p2pInfo.receiverGo) {
+                        socketFactory(P2pSocketFactory(this@P2pReceiverService))
+                    }
                     sslSocketFactory(sslContext.socketFactory, tm)
                     hostnameVerifier { _, _ -> true }
                 }
