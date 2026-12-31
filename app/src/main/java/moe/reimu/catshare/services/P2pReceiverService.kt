@@ -457,9 +457,13 @@ class P2pReceiverService : BaseP2pService() {
         // the same /24 as the phone's home Wi-Fi, skip Wi-Fi Direct entirely.
         val senderLanIp = p2pInfo.lanIp
         val localLanIp = localLanIpv4()
-        val useLan = !p2pInfo.receiverGo &&
-            senderLanIp != null && localLanIp != null &&
-            sameSubnet24(localLanIp, senderLanIp) &&
+        // For receiver-created GO requests, also allow a reachable sender on a
+        // different subnet: a direct LAN connection avoids dropping the phone's
+        // Wi-Fi to start Wi-Fi Direct.
+        val sameLanSubnet = localLanIp != null && senderLanIp != null &&
+            sameSubnet24(localLanIp, senderLanIp)
+        val useLan = senderLanIp != null && localLanIp != null &&
+            (sameLanSubnet || p2pInfo.receiverGo) &&
             lanReachable(senderLanIp, p2pInfo.port)
         Log.i(
             TAG,
