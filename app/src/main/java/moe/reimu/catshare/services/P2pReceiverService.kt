@@ -67,6 +67,8 @@ import moe.reimu.catshare.models.P2pInfo
 import moe.reimu.catshare.models.ReceivedFile
 import moe.reimu.catshare.models.TransferPhase
 import moe.reimu.catshare.models.WebSocketMessage
+import moe.reimu.catshare.utils.P2pRouting
+import moe.reimu.catshare.utils.P2pSocketFactory
 import moe.reimu.catshare.utils.TransferLog
 import moe.reimu.catshare.utils.TransferMonitor
 import moe.reimu.catshare.utils.NotificationUtils
@@ -424,6 +426,9 @@ class P2pReceiverService : BaseP2pService() {
                     connectionPool(
                         ConnectionPool(5, 10, TimeUnit.SECONDS)
                     )
+                    // Route through the Wi-Fi Direct network even when the phone keeps
+                    // its regular Wi-Fi/cellular connection as the default network.
+                    socketFactory(P2pSocketFactory(this@P2pReceiverService))
                     sslSocketFactory(sslContext.socketFactory, tm)
                     hostnameVerifier { _, _ -> true }
                 }
@@ -451,10 +456,21 @@ class P2pReceiverService : BaseP2pService() {
                 p2pManager.removeGroupSuspend(p2pChannel)
             }
             p2pManager.connectSuspend(p2pChannel, p2pConfig)
+            var rootRoute: moe.reimu.catshare.utils.P2pRoute? = null
             try {
                 val (wifiP2pInfo, wifiP2pGroup) = p2pFuture.awaitWithTimeout(
                     Duration.ofSeconds(10), "Waiting for P2P connect", R.string.error_p2p_failed
                 )
+
+                // When the phone keeps another network as default, app sockets are
+                // routed away from 192.168.49.1. Prefer a P2P Network from
+                // ConnectivityManager; on devices that do not expose one, add a
+                // root route as a fallback.
+                val gatewayAddress = wifiP2pInfo.groupOwnerAddress?.hostAddress
+                if (gatewayAddress != null && P2pRouting.findP2pNetwork(this@P2pReceiverService) == null) {
+                    rootRoute = P2pRouting.addRootRoute(this@P2pReceiverService, gatewayAddress)
+                    Log.i(TAG, "P2P routing: ${P2pRouting.describeNetwork(this@P2pReceiverService)}, rootRoute=$rootRoute")
+                }
 
                 val hostPort = "${wifiP2pInfo.groupOwnerAddress.hostAddress}:${p2pInfo.port}"
 
@@ -675,6 +691,7 @@ class P2pReceiverService : BaseP2pService() {
             } finally {
                 p2pManager.removeGroup(p2pChannel, null)
                 p2pManager.cancelConnect(p2pChannel, null)
+                rootRoute?.let { P2pRouting.removeRootRoute(it) }
             }
         }
     }
