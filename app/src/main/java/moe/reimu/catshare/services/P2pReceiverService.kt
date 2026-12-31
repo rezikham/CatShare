@@ -512,11 +512,17 @@ class P2pReceiverService : BaseP2pService() {
                         .setPassphrase(p2pInfo.psk)
                         .enablePersistentMode(false)
                     // Construct each attempt inside its own try so an invalid
-                    // requested frequency cannot block the 5 GHz fallback.
-                    val attempts: List<() -> WifiP2pConfig> = listOf(
-                        { newBuilder().setGroupOperatingFrequency(p2pInfo.freq ?: 5745).build() },
-                        { newBuilder().setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build() }
-                    )
+                    // requested frequency cannot block the fallback. Some phones
+                    // reject a specific channel but accept known 5 GHz channels;
+                    // try explicit frequencies before the generic 5 GHz band.
+                    val requested = p2pInfo.freq ?: 5745
+                    val candidateFreqs = listOf(requested, 5745, 5180).distinct()
+                    val attempts: List<() -> WifiP2pConfig> =
+                        candidateFreqs.map { freq ->
+                            { newBuilder().setGroupOperatingFrequency(freq).build() }
+                        } + listOf(
+                            { newBuilder().setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build() }
+                        )
                     var createdGroup: WifiP2pGroup? = null
                     var lastError: Throwable? = null
                     for (makeConfig in attempts) {
