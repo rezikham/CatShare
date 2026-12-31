@@ -39,7 +39,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
-import io.ktor.utils.io.jvm.javaio.toInputStream
+import io.ktor.utils.io.readAvailable
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
@@ -89,6 +89,8 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -739,8 +741,6 @@ class P2pReceiverService : BaseP2pService() {
                     var lastNotificationUpdate = System.nanoTime()
 
                     val files = client.prepareGet(downloadUrl).execute { downloadRes ->
-                        val ist = downloadRes.bodyAsChannel().toInputStream()
-
                         val progress = ProgressCounter(totalSize) { total, processed ->
                             TransferMonitor.updateProgress(processed, total)
                             val now = System.nanoTime()
@@ -753,12 +753,34 @@ class P2pReceiverService : BaseP2pService() {
                                 lastNotificationUpdate = now
                             }
                         }
-
-                        // BufferedInputStream batches Ktor's channel reads: ZipInputStream
-                        // otherwise pulls tiny chunks through toInputStream(), making every
-                        // read a blocking coroutine bridge call.
-                        ZipInputStream(BufferedInputStream(ist, 4 * 1024 * 1024)).use { zipStream ->
-                            saveArchive(zipStream, progress)
+                        val channel = downloadRes.bodyAsChannel()
+                        val tempArchive = File(
+                            cacheDir, "incoming-${taskId}-${System.nanoTime()}.zip"
+                        )
+                        try {
+                            // Read the body directly in the coroutine instead of
+                            // toInputStream(), which runs a runBlocking bridge per chunk.
+                            var downloaded = 0L
+                            val copyBuf = ByteArray(4 * 1024 * 1024)
+                            FileOutputStream(tempArchive).use { out ->
+                                while (true) {
+                                    val n = channel.readAvailable(copyBuf, 0, copyBuf.size)
+                                    if (n == -1) break
+                                    if (n <= 0) continue
+                                    out.write(copyBuf, 0, n)
+                                    downloaded += n
+                                    progress.update(downloaded)
+                                }
+                            }
+                            val received = ZipInputStream(
+                                BufferedInputStream(FileInputStream(tempArchive), 4 * 1024 * 1024)
+                            ).use { zipStream ->
+                                saveArchive(zipStream)
+                            }
+                            progress.update(totalSize)
+                            received
+                        } finally {
+                            tempArchive.delete()
                         }
                     }
 
@@ -882,8 +904,7 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private fun saveArchive(
-        zipStream: ZipInputStream,
-        progress: ProgressCounter
+        zipStream: ZipInputStream
     ): List<ReceivedFile> {
         val receivedFiles = mutableListOf<ReceivedFile>()
         var processedSize = 0L
@@ -923,9 +944,7 @@ class P2pReceiverService : BaseP2pService() {
                                 break
                             }
                             out.write(buffer, 0, readLen)
-
                             processedSize += readLen.toLong()
-                            progress.update(processedSize)
                         }
                     }
 
