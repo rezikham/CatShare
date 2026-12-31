@@ -536,17 +536,25 @@ class P2pReceiverService : BaseP2pService() {
                     while (System.currentTimeMillis() < deadline) {
                         val g = p2pManager.requestGroupInfo(p2pChannel)
                         if (g != null && g.clientList.isNotEmpty()) {
-                            val ip = try {
-                                g.clientList.firstOrNull()?.ipAddress?.hostAddress
-                            } catch (_: Throwable) {
-                                null
+                            // WifiP2pGroup lists the client while it is still associating.
+                            // Wait until the DHCP lease gives it an IP (or a short grace
+                            // period), then connect to that address.
+                            val leaseDeadline = System.currentTimeMillis() + 5000
+                            while (System.currentTimeMillis() < leaseDeadline) {
+                                val cur = p2pManager.requestGroupInfo(p2pChannel)
+                                val ip = try {
+                                    cur?.clientList?.firstOrNull()?.ipAddress?.hostAddress
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (!ip.isNullOrBlank()) {
+                                    clientIp = ip
+                                    break
+                                }
+                                delay(200)
                             }
-                            if (!ip.isNullOrBlank()) clientIp = ip
                             Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
-                            // WifiP2pGroup lists the client while it is still associating;
-                            // give the Linux client time to finish association and configure
-                            // its static IP before connecting to it.
-                            delay(2500)
+                            delay(300)
                             break
                         }
                         delay(200)
