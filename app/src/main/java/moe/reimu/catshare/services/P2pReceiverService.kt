@@ -62,10 +62,13 @@ import moe.reimu.catshare.R
 import moe.reimu.catshare.exceptions.CancelledByUserException
 import moe.reimu.catshare.exceptions.ExceptionWithMessage
 import moe.reimu.catshare.LogShareActivity
+import moe.reimu.catshare.TransferActivity
 import moe.reimu.catshare.models.P2pInfo
 import moe.reimu.catshare.models.ReceivedFile
+import moe.reimu.catshare.models.TransferPhase
 import moe.reimu.catshare.models.WebSocketMessage
 import moe.reimu.catshare.utils.TransferLog
+import moe.reimu.catshare.utils.TransferMonitor
 import moe.reimu.catshare.utils.NotificationUtils
 import moe.reimu.catshare.utils.ProgressCounter
 import moe.reimu.catshare.utils.TAG
@@ -87,7 +90,6 @@ import javax.net.ssl.SSLContext
 import kotlin.math.min
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
-import androidx.core.net.toUri
 import moe.reimu.catshare.utils.ZipPathValidatorCallback
 
 class P2pReceiverService : BaseP2pService() {
@@ -169,22 +171,39 @@ class P2pReceiverService : BaseP2pService() {
 
         val info = intent.getParcelableExtra<P2pInfo>("p2p_info") ?: return START_NOT_STICKY
         val localTaskId = Random.nextInt()
+        TransferMonitor.startReceive(getString(R.string.nearby_device), localTaskId)
+        try {
+            startActivity(TransferActivity.intent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Throwable) {
+            Log.w(TAG, "Cannot open transfer screen from background", e)
+        }
         val job = CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             try {
                 startForeground(
                     NotificationUtils.RECEIVER_FG_ID,
-                    createPrepareNotification(getString(R.string.noti_connecting)),
+                    createPrepareNotification(getString(R.string.noti_transfer_progress_hint)),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 )
+                TransferMonitor.setPhase(TransferPhase.CONNECTING)
                 runReceive(info, localTaskId)
             } catch (e: CancelledByUserException) {
                 Log.i(TAG, "Cancelled by user")
+                TransferMonitor.cancel(
+                    local = !e.isRemote,
+                    message = getString(
+                        if (e.isRemote) R.string.cancelled_by_user_remote
+                        else R.string.cancelled_by_user_local
+                    )
+                )
                 notificationManager.notify(
                     Random.nextInt(),
                     createFailedNotification(e)
                 )
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to process task", e)
+                TransferMonitor.fail(
+                    e.userMessage(this@P2pReceiverService, getString(R.string.recv_fail))
+                )
                 notificationManager.notify(
                     Random.nextInt(),
                     createFailedNotification(e)
@@ -223,11 +242,19 @@ class P2pReceiverService : BaseP2pService() {
         return NotificationCompat.Builder(this, NotificationUtils.RECEIVER_CHAN_ID)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setSmallIcon(icon).setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    TransferActivity.intent(this),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            )
     }
 
     private fun createPrepareNotification(description: String) =
         createNotificationBuilder(R.drawable.ic_downloading).setOngoing(true)
-            .setContentTitle(getString(R.string.preparing_transmission)).setContentText(description)
+            .setContentTitle(getString(R.string.receiving)).setContentText(description)
             .build()
 
     private fun createAskingNotification(
@@ -278,42 +305,6 @@ class P2pReceiverService : BaseP2pService() {
         return n.build()
     }
 
-    private fun createProgressNotification(
-        taskId: Int, senderName: String, totalSize: Long, processedSize: Long?
-    ): Notification {
-        val cancelIntent = PendingIntent.getBroadcast(
-            this,
-            taskId,
-            Intent(ACTION_CANCEL_RECEIVING).apply { putExtra("taskId", taskId) },
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val n =
-            createNotificationBuilder(R.drawable.ic_downloading).setContentTitle(getString(R.string.receiving))
-                .setSubText(senderName)
-                .addAction(R.drawable.ic_close, getString(android.R.string.cancel), cancelIntent)
-                .setOngoing(true).setOnlyAlertOnce(true)
-        var text = getString(R.string.preparing)
-
-        if (processedSize != null) {
-            val f1 = Formatter.formatShortFileSize(this, processedSize)
-            if (totalSize > 0) {
-                val progress = (100.0 * processedSize / totalSize).toInt().coerceIn(0, 100)
-                n.setProgress(100, progress, false)
-                val f2 = Formatter.formatShortFileSize(this, totalSize)
-                text = "$f1 / $f2 | $progress%"
-            } else {
-                n.setProgress(0, 0, true)
-                text = f1
-            }
-        } else {
-            n.setProgress(0, 0, true)
-        }
-        n.setContentText(text)
-
-        return n.build()
-    }
-
     private fun createCompletedNotification(
         senderName: String, receivedFiles: List<ReceivedFile>, isPartial: Boolean
     ): Notification {
@@ -333,25 +324,6 @@ class P2pReceiverService : BaseP2pService() {
                     }
                 ).setStyle(style)
 
-        val intent = if (receivedFiles.size == 1) {
-            val rf = receivedFiles.first()
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(rf.uri, rf.mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                putExtra(
-                    "android.provider.extra.INITIAL_URI",
-                    "content://downloads/public_downloads".toUri()
-                )
-            }
-        }
-        builder.setContentIntent(
-            PendingIntent.getActivity(
-                this, 0, intent, PendingIntent.FLAG_IMMUTABLE
-            )
-        )
         return builder.build()
     }
 
@@ -467,6 +439,14 @@ class P2pReceiverService : BaseP2pService() {
                         null
                     }
 
+                    TransferMonitor.setRequestInfo(
+                        senderName = senderName,
+                        fileName = fileName,
+                        fileCount = fileCount,
+                        totalSize = totalSize,
+                        isText = textContent != null
+                    )
+
                     val thumbPath = sendRequestPayload.optString("thumbnail")
                     val bigPicture = if (thumbPath.isNotEmpty()) {
                         val thumbUrl = "https://${hostPort}$thumbPath"
@@ -477,7 +457,8 @@ class P2pReceiverService : BaseP2pService() {
                     } else null
 
                     if (!AppSettings(this@P2pReceiverService).autoAccept) {
-                        // Ask user for confirmation
+                        // Ask user for confirmation (in-app screen and notification actions)
+                        TransferMonitor.setPhase(TransferPhase.WAITING_FOR_ACCEPT)
                         updateNotification(
                             createAskingNotification(
                                 localTaskId,
@@ -505,11 +486,14 @@ class P2pReceiverService : BaseP2pService() {
                         }
                     }
 
+                    TransferMonitor.setPhase(TransferPhase.TRANSFERRING)
+
                     if (textContent != null) {
                         val cm = getSystemService(ClipboardManager::class.java)
                         cm.setPrimaryClip(ClipData.newPlainText("Shared Text", textContent))
 
                         showTextCopiedToast()
+                        TransferMonitor.complete()
 
                         received.set(true)
                         wsSession.sendStatusIgnoreException(99, taskId, 1, "ok")
@@ -517,26 +501,13 @@ class P2pReceiverService : BaseP2pService() {
                         return@async
                     }
 
-                    updateNotification(
-                        createProgressNotification(
-                            localTaskId, senderName, totalSize, null
-                        )
-                    )
-
                     val downloadUrl = "https://${hostPort}/download?taskId=${taskId}"
 
                     val files = client.prepareGet(downloadUrl).execute { downloadRes ->
                         val ist = downloadRes.bodyAsChannel().toInputStream()
 
                         val progress = ProgressCounter(totalSize) { total, processed ->
-                            updateNotification(
-                                createProgressNotification(
-                                    localTaskId,
-                                    senderName,
-                                    total,
-                                    processed
-                                )
-                            )
+                            TransferMonitor.updateProgress(processed, total)
                         }
 
                         ZipInputStream(ist).use { zipStream ->
@@ -545,6 +516,10 @@ class P2pReceiverService : BaseP2pService() {
                     }
 
                     if (files.isNotEmpty()) {
+                        TransferMonitor.complete(
+                            receivedFiles = files,
+                            partial = files.size != fileCount
+                        )
                         notificationManager.notify(
                             Random.nextInt(), createCompletedNotification(
                                 senderName, files, files.size != fileCount
@@ -774,5 +749,22 @@ class P2pReceiverService : BaseP2pService() {
         private val ACTION_DISMISSED = "${BuildConfig.APPLICATION_ID}.NOTIFICATION_DISMISSED"
         private val ACTION_ACCEPTED = "${BuildConfig.APPLICATION_ID}.NOTIFICATION_ACCEPTED"
         private val ACTION_CANCEL_RECEIVING = "${BuildConfig.APPLICATION_ID}.CANCEL_RECEIVING"
+
+        fun cancelTask(context: Context, taskId: Int) {
+            context.sendBroadcast(
+                Intent(ACTION_CANCEL_RECEIVING)
+                    .setPackage(context.packageName)
+                    .putExtra("taskId", taskId)
+            )
+        }
+
+        fun respondAccept(context: Context, taskId: Int, accept: Boolean) {
+            val action = if (accept) ACTION_ACCEPTED else ACTION_DISMISSED
+            context.sendBroadcast(
+                Intent(action)
+                    .setPackage(context.packageName)
+                    .putExtra("taskId", taskId)
+            )
+        }
     }
 }

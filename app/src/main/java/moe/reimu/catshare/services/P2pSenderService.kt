@@ -58,11 +58,14 @@ import moe.reimu.catshare.exceptions.ExceptionWithMessage
 import moe.reimu.catshare.models.DeviceInfo
 import moe.reimu.catshare.models.P2pInfo
 import moe.reimu.catshare.LogShareActivity
+import moe.reimu.catshare.TransferActivity
 import moe.reimu.catshare.models.TaskInfo
+import moe.reimu.catshare.models.TransferPhase
 import moe.reimu.catshare.models.WebSocketMessage
 import moe.reimu.catshare.utils.BleUtils
 import moe.reimu.catshare.utils.DeviceUtils
 import moe.reimu.catshare.utils.TransferLog
+import moe.reimu.catshare.utils.TransferMonitor
 import moe.reimu.catshare.utils.JsonWithUnknownKeys
 import moe.reimu.catshare.utils.NotificationUtils
 import moe.reimu.catshare.utils.ShizukuUtils
@@ -81,7 +84,6 @@ import java.io.BufferedOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.time.Duration
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.zip.ZipEntry
 import java.util.concurrent.ConcurrentHashMap
@@ -98,6 +100,14 @@ private val ALREADY_COMPRESSED_EXTENSIONS = setOf(
 
 private fun isAlreadyCompressed(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in ALREADY_COMPRESSED_EXTENSIONS
+
+internal fun Throwable.userMessage(context: Context, fallback: String): String = when (this) {
+    is ExceptionWithMessage -> getMessage(context)
+    is CancelledByUserException -> context.getString(
+        if (isRemote) R.string.cancelled_by_user_remote else R.string.cancelled_by_user_local
+    )
+    else -> fallback
+}
 
 /** Home-Wi-Fi IPv4 address of the phone, used only for an optional direct-LAN path. */
 private fun localLanIpv4(): String? {
@@ -352,6 +362,7 @@ class P2pSenderService : BaseP2pService() {
 
                 get("/download") {
                     Log.i(TAG, "Got download request from ${call.request.local.remoteAddress}")
+                    TransferMonitor.setPhase(TransferPhase.TRANSFERRING)
                     transferStartFuture.complete(Unit)
 
                     if (call.request.queryParameters["taskId"] != taskIdStr) {
@@ -399,19 +410,12 @@ class P2pSenderService : BaseP2pService() {
                                             zo.write(buffer, 0, readLen)
                                             processedSize += readLen.toLong()
 
-                                            // Update progress if needed
+                                            // Update the in-app progress screen smoothly.
                                             val now = System.nanoTime()
-                                            val elapsed = TimeUnit.SECONDS.convert(
-                                                now - lastProgressUpdate, TimeUnit.NANOSECONDS
-                                            )
-                                            if (elapsed > 1) {
-                                                updateNotification(
-                                                    createProgressNotification(
-                                                        task.id,
-                                                        task.device.name,
-                                                        totalSize,
-                                                        processedSize
-                                                    )
+                                            if (now - lastProgressUpdate >= 100_000_000L) {
+                                                TransferMonitor.updateProgress(
+                                                    processedSize,
+                                                    totalSize
                                                 )
                                                 lastProgressUpdate = now
                                             }
@@ -639,6 +643,7 @@ class P2pSenderService : BaseP2pService() {
         }
 
         @Suppress("DEPRECATION") val task = intent.getParcelableExtra<TaskInfo>("task") ?: return START_NOT_STICKY
+        TransferMonitor.startSend(task)
         val job = CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             try {
                 startForeground(
@@ -646,19 +651,29 @@ class P2pSenderService : BaseP2pService() {
                     createPendingNotification(task.id, task.device.name),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 )
+                TransferMonitor.setPhase(TransferPhase.CONNECTING)
                 runTask(task)
+                TransferMonitor.complete()
                 notificationManager.notify(
                     Random.nextInt(),
                     createCompletedNotification(task.device.name)
                 )
             } catch (e: CancelledByUserException) {
                 Log.i(TAG, "Cancelled by user")
+                TransferMonitor.cancel(
+                    local = !e.isRemote,
+                    message = getString(
+                        if (e.isRemote) R.string.cancelled_by_user_remote
+                        else R.string.cancelled_by_user_local
+                    )
+                )
                 notificationManager.notify(
                     Random.nextInt(),
                     createFailedNotification(task.device.name, e)
                 )
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to process task", e)
+                TransferMonitor.fail(e.userMessage(this@P2pSenderService, getString(R.string.send_fail)))
                 notificationManager.notify(
                     Random.nextInt(),
                     createFailedNotification(task.device.name, e)
@@ -694,6 +709,14 @@ class P2pSenderService : BaseP2pService() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setSmallIcon(icon)
             .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    TransferActivity.intent(this),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            )
     }
 
     private fun createCancelSendingAction(taskId: Int) = NotificationCompat.Action.Builder(
@@ -710,37 +733,10 @@ class P2pSenderService : BaseP2pService() {
     private fun createPendingNotification(taskId: Int, targetName: String) =
         createNotificationBuilder(R.drawable.ic_upload_file)
             .setSubText(targetName)
-            .setContentTitle(getString(R.string.preparing_transmission))
-            .setContentText(getString(R.string.noti_connecting))
+            .setContentTitle(getString(R.string.sending))
+            .setContentText(getString(R.string.noti_transfer_progress_hint))
             .addAction(createCancelSendingAction(taskId))
             .setOngoing(true).build()
-
-    private fun createProgressNotification(
-        taskId: Int,
-        targetName: String,
-        totalSize: Long,
-        processedSize: Long
-    ): Notification {
-        val n = createNotificationBuilder(R.drawable.ic_upload_file)
-            .setContentTitle(getString(R.string.sending))
-            .setSubText(targetName)
-            .addAction(createCancelSendingAction(taskId))
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-
-        val f1 = Formatter.formatShortFileSize(this, processedSize)
-        if (totalSize > 0) {
-            val progress = (100.0 * processedSize / totalSize).toInt().coerceIn(0, 100)
-            n.setProgress(100, progress, false)
-            val f2 = Formatter.formatShortFileSize(this, totalSize)
-            n.setContentText("$f1 / $f2 | $progress%")
-        } else {
-            n.setProgress(0, 0, true)
-            n.setContentText(f1)
-        }
-
-        return n.build()
-    }
 
     private fun createFailedNotification(targetName: String, exception: Throwable?): Notification {
         TransferLog.recordError(this, exception)
@@ -793,11 +789,6 @@ class P2pSenderService : BaseP2pService() {
             .setAutoCancel(true)
             .build()
 
-    @SuppressLint("MissingPermission")
-    private fun updateNotification(n: Notification) {
-        notificationManager.notify(NotificationUtils.SENDER_FG_ID, n)
-    }
-
     companion object {
         private const val ACTION_VERSION_NEGOTIATION = "versionNegotiation"
 
@@ -816,6 +807,14 @@ class P2pSenderService : BaseP2pService() {
             }
             context.startService(getIntent(context, task))
             return true
+        }
+
+        fun cancelTask(context: Context, taskId: Int) {
+            context.sendBroadcast(
+                Intent(ACTION_CANCEL_SENDING)
+                    .setPackage(context.packageName)
+                    .putExtra("taskId", taskId)
+            )
         }
     }
 }

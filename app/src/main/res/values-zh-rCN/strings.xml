@@ -69,4 +69,27 @@
     <string name="cancelled_by_user_remote">传输已被对端设备取消</string>
     <string name="wifi_disabled">WiFi 已关闭或不可用</string>
     <string name="auto_accept_name">自动接收</string>
+    <string name="nearby_device">附近设备</string>
+    <string name="noti_transfer_progress_hint">点按查看进度</string>
+    <string name="transfer_title">传输</string>
+    <string name="incoming_transfer_title">收到传输请求</string>
+    <string name="incoming_files_from">来自 %1$s 的文件</string>
+    <string name="no_active_transfer">没有正在进行的传输</string>
+    <string name="done">完成</string>
+    <string name="close">关闭</string>
+    <string name="connecting">连接中…</string>
+    <string name="progress_label">已传输</string>
+    <string name="speed">速度</string>
+    <string name="eta">剩余时间</string>
+    <string name="received_amount">已接收 %1$s</string>
+    <string name="cancel_transfer">取消传输</string>
+    <string name="text_shared">文本已分享</string>
+    <string name="recv_partial">传输中断前已接收</string>
+    <string name="sent_to">已发送至 %1$s</string>
+    <string name="received_from">接收自 %1$s</string>
+    <string name="open_file">打开文件</string>
+    <string name="open_downloads">打开下载文件夹</string>
+    <string name="transfer_cancelled">传输已取消</string>
+    <string name="shared_text">分享的文本</string>
+    <string name="file_count">%1$d 个文件</string>
 </resources>

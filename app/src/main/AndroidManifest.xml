@@ -98,6 +98,12 @@
                 android:resource="@xml/share_targets" />
         </activity>
         <activity
+            android:name=".TransferActivity"
+            android:exported="false"
+            android:label="@string/transfer_title"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.CatShare" />
+        <activity
             android:name=".StartReceiverActivity"
             android:exported="false"
             android:theme="@style/Theme.Transparent" />

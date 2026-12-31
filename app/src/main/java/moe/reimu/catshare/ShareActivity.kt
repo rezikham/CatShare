@@ -294,6 +294,7 @@ fun ShareActivityContent(files: List<FileInfo>, shortcutTarget: KnownDevice? = n
             DeviceShortcuts.refresh(context)
             val task = TaskInfo(id = Random.nextInt(), device = shortcutMatch, files = files)
             if (P2pSenderService.startTaskChecked(context, task)) {
+                context.startActivity(TransferActivity.intent(context))
                 activity?.finish()
             }
         }
@@ -348,7 +349,10 @@ fun ShareActivityContent(files: List<FileInfo>, shortcutTarget: KnownDevice? = n
                         device = device,
                         files = files
                     )
-                    P2pSenderService.startTaskChecked(context, task)
+                    if (P2pSenderService.startTaskChecked(context, task)) {
+                        context.startActivity(TransferActivity.intent(context))
+                        activity?.finish()
+                    }
                 }) {
                     Row(
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
