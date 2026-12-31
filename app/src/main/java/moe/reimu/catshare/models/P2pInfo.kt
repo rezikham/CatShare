@@ -18,4 +18,6 @@ data class P2pInfo(
     val freq: Int? = null,
     /** Phone's home-Wi-Fi IPv4 address, for a direct LAN path that avoids Wi-Fi Direct. */
     val lanIp: String? = null,
+    /** Sender asks this receiver to create the Wi-Fi Direct group (GO) on 5 GHz. */
+    val receiverGo: Boolean = false,
 ) : Parcelable

@@ -77,6 +77,7 @@ import moe.reimu.catshare.utils.TAG
 import moe.reimu.catshare.utils.awaitWithTimeout
 import moe.reimu.catshare.utils.checkP2pPermissions
 import moe.reimu.catshare.utils.connectSuspend
+import moe.reimu.catshare.utils.createGroupSuspend
 import moe.reimu.catshare.utils.registerInternalBroadcastReceiver
 import moe.reimu.catshare.utils.removeGroupSuspend
 import moe.reimu.catshare.utils.requestGroupInfo
@@ -131,6 +132,7 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private var p2pFuture = CompletableDeferred<Pair<WifiP2pInfo, WifiP2pGroup>>()
+    private var groupInfoFuture = CompletableDeferred<WifiP2pGroup>()
 
     @Suppress("DEPRECATION")
     override fun onP2pBroadcast(intent: Intent) {
@@ -144,6 +146,9 @@ class P2pReceiverService : BaseP2pService() {
                 )
                 Log.d(P2pReceiverService.TAG, "P2P info: $connInfo, P2P group: $group")
 
+                if (connInfo.groupFormed && connInfo.isGroupOwner && group != null) {
+                    groupInfoFuture.complete(group)
+                }
                 if (connInfo.groupFormed && !connInfo.isGroupOwner && group != null) {
                     p2pFuture.complete(Pair(connInfo, group))
                 }
@@ -452,7 +457,8 @@ class P2pReceiverService : BaseP2pService() {
         // the same /24 as the phone's home Wi-Fi, skip Wi-Fi Direct entirely.
         val senderLanIp = p2pInfo.lanIp
         val localLanIp = localLanIpv4()
-        val useLan = senderLanIp != null && localLanIp != null &&
+        val useLan = !p2pInfo.receiverGo &&
+            senderLanIp != null && localLanIp != null &&
             sameSubnet24(localLanIp, senderLanIp) &&
             lanReachable(senderLanIp, p2pInfo.port)
         Log.i(
@@ -468,7 +474,7 @@ class P2pReceiverService : BaseP2pService() {
                     R.string.error_p2p_failed
                 )
             }
-            WifiP2pConfig.Builder()
+            if (p2pInfo.receiverGo) null else WifiP2pConfig.Builder()
                 .setNetworkName(p2pInfo.ssid)
                 .setPassphrase(p2pInfo.psk)
                 .build()
@@ -480,6 +486,64 @@ class P2pReceiverService : BaseP2pService() {
                 val hostAddress: String = if (useLan) {
                     Log.i(TAG, "Using direct LAN path to $senderLanIp:${p2pInfo.port}")
                     senderLanIp!!
+                } else if (p2pInfo.receiverGo) {
+                    Log.i(TAG, "Creating receiver GO group on ${p2pInfo.freq ?: 5745} MHz")
+                    val existing = p2pManager.requestGroupInfo(p2pChannel)
+                    if (existing != null) {
+                        Log.i(TAG, "A P2P group already exists, trying to remove")
+                        p2pManager.removeGroupSuspend(p2pChannel)
+                    }
+                    fun newBuilder() = WifiP2pConfig.Builder()
+                        .setNetworkName(p2pInfo.ssid)
+                        .setPassphrase(p2pInfo.psk)
+                        .enablePersistentMode(false)
+                    val attempts = listOf(
+                        newBuilder().setGroupOperatingFrequency(p2pInfo.freq ?: 5745).build(),
+                        newBuilder().setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build()
+                    )
+                    var createdGroup: WifiP2pGroup? = null
+                    var lastError: Throwable? = null
+                    for (config in attempts) {
+                        try {
+                            groupInfoFuture = CompletableDeferred()
+                            p2pManager.createGroupSuspend(p2pChannel, config)
+                            createdGroup = groupInfoFuture.awaitWithTimeout(
+                                Duration.ofSeconds(5),
+                                "Waiting for P2P group info",
+                                R.string.error_p2p_failed
+                            )
+                            break
+                        } catch (e: Throwable) {
+                            lastError = e
+                            Log.w(TAG, "Receiver createGroup failed", e)
+                            try {
+                                p2pManager.removeGroupSuspend(p2pChannel)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                    val active = createdGroup
+                        ?: throw (lastError ?: IllegalStateException("Failed to create P2P group"))
+                    Log.i(TAG, "Receiver GO created on frequency ${active.frequency}")
+                    // Wait for the Linux sender to associate as a client; it takes the
+                    // fixed on-link address 192.168.49.38 (no DHCP needed).
+                    var clientIp = "192.168.49.38"
+                    val deadline = System.currentTimeMillis() + 12000
+                    while (System.currentTimeMillis() < deadline) {
+                        val g = p2pManager.requestGroupInfo(p2pChannel)
+                        if (g != null && g.clientList.isNotEmpty()) {
+                            val ip = try {
+                                g.clientList.firstOrNull()?.ipAddress?.hostAddress
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (!ip.isNullOrBlank()) clientIp = ip
+                            Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
+                            break
+                        }
+                        delay(200)
+                    }
+                    clientIp
                 } else {
                     p2pFuture = CompletableDeferred()
                     val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
@@ -504,6 +568,10 @@ class P2pReceiverService : BaseP2pService() {
                     gatewayAddress ?: throw IllegalStateException("No P2P group owner address")
                 }
 
+                if (p2pInfo.receiverGo && P2pRouting.findP2pNetwork(this@P2pReceiverService) == null) {
+                    rootRoute = P2pRouting.addRootRoute(this@P2pReceiverService, hostAddress)
+                    Log.i(TAG, "P2P routing: ${P2pRouting.describeNetwork(this@P2pReceiverService)}, rootRoute=$rootRoute")
+                }
                 val hostPort = "${hostAddress}:${p2pInfo.port}"
 
                 val sendRequestFuture = CompletableDeferred<JSONObject>()
