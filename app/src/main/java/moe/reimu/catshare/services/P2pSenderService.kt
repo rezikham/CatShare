@@ -35,6 +35,7 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -545,6 +546,8 @@ class P2pSenderService : BaseP2pService() {
                                 )
                                 Log.i(TAG, "Created P2P group on frequency ${createdGroup.frequency}")
                                 break
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Throwable) {
                                 lastError = e
                                 if (requestedFreq != null) failedGroupFreqs.add(requestedFreq)

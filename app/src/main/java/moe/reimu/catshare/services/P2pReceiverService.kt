@@ -34,6 +34,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.request.get
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsBytes
@@ -41,6 +42,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +96,7 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import kotlin.math.min
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
@@ -432,6 +435,7 @@ class P2pReceiverService : BaseP2pService() {
 
     @SuppressLint("MissingPermission")
     private suspend fun runReceive(p2pInfo: P2pInfo, localTaskId: Int) = coroutineScope {
+        var p2pIface: String? = null
         val client = HttpClient(OkHttp) {
             install(WebSockets)
             engine {
@@ -446,13 +450,12 @@ class P2pReceiverService : BaseP2pService() {
                     )
                     // Route through the Wi-Fi Direct network even when the phone keeps
                     // its regular Wi-Fi/cellular connection as the default network.
-                    // When we are the group owner, the default routing already sends
-                    // 192.168.49.x via p2p0; binding to the P2P network's table on some
-                    // devices yields EHOSTUNREACH for group clients.
+                    // As receiver GO we connect to the Linux client's scoped IPv6
+                    // link-local address (fe80::38 on the active p2p interface).
                     if (!p2pInfo.receiverGo) {
                         socketFactory(P2pSocketFactory(this@P2pReceiverService))
                     } else {
-                        dns(P2pRouting.p2pDns())
+                        dns(P2pRouting.p2pDns { p2pIface })
                     }
                     sslSocketFactory(sslContext.socketFactory, tm)
                     hostnameVerifier { _, _ -> true }
@@ -462,7 +465,7 @@ class P2pReceiverService : BaseP2pService() {
 
         // Direct LAN fast path: when the sender advertises a reachable IPv4 on
         // the same /24 as the phone's home Wi-Fi, skip Wi-Fi Direct entirely.
-        val senderLanIp = p2pInfo.lanIp
+        val senderLanIp = p2pInfo.lanIp?.takeIf { parseIpv4(it) != null }
         val localLanIp = localLanIpv4()
         // For receiver-created GO requests, also allow a reachable sender on a
         // different subnet: a direct LAN connection avoids dropping the phone's
@@ -508,14 +511,17 @@ class P2pReceiverService : BaseP2pService() {
                         .setNetworkName(p2pInfo.ssid)
                         .setPassphrase(p2pInfo.psk)
                         .enablePersistentMode(false)
-                    val attempts = listOf(
-                        newBuilder().setGroupOperatingFrequency(p2pInfo.freq ?: 5745).build(),
-                        newBuilder().setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build()
+                    // Construct each attempt inside its own try so an invalid
+                    // requested frequency cannot block the 5 GHz fallback.
+                    val attempts: List<() -> WifiP2pConfig> = listOf(
+                        { newBuilder().setGroupOperatingFrequency(p2pInfo.freq ?: 5745).build() },
+                        { newBuilder().setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).build() }
                     )
                     var createdGroup: WifiP2pGroup? = null
                     var lastError: Throwable? = null
-                    for (config in attempts) {
+                    for (makeConfig in attempts) {
                         try {
+                            val config = makeConfig()
                             groupInfoFuture = CompletableDeferred()
                             p2pManager.createGroupSuspend(p2pChannel, config)
                             createdGroup = groupInfoFuture.awaitWithTimeout(
@@ -524,52 +530,57 @@ class P2pReceiverService : BaseP2pService() {
                                 R.string.error_p2p_failed
                             )
                             break
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Throwable) {
                             lastError = e
                             Log.w(TAG, "Receiver createGroup failed", e)
                             try {
                                 p2pManager.removeGroupSuspend(p2pChannel)
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (_: Throwable) {
                             }
                         }
                     }
                     val active = createdGroup
                         ?: throw (lastError ?: IllegalStateException("Failed to create P2P group"))
-                    Log.i(TAG, "Receiver GO created on frequency ${active.frequency}")
-                    // Wait for the Linux sender to associate as a client; it takes the
-                    // fixed on-link address 192.168.49.38 (no DHCP needed).
-                    var clientIp = "192.168.49.38"
+                    if (!active.isGroupOwner || active.networkName != p2pInfo.ssid) {
+                        throw ExceptionWithMessage(
+                            "Unexpected P2P group",
+                            IllegalStateException("group ${active.networkName} owner=${active.isGroupOwner}"),
+                            R.string.error_p2p_failed
+                        )
+                    }
+                    p2pIface = active.getInterface()
+                    Log.i(TAG, "Receiver GO created on frequency ${active.frequency}, iface=$p2pIface")
+                    // Wait for the Linux sender to associate as a client. It
+                    // configures fe80::38 and connects over scoped link-local IPv6.
+                    var clientFound = false
                     val deadline = System.currentTimeMillis() + 30000
                     while (System.currentTimeMillis() < deadline) {
                         val g = p2pManager.requestGroupInfo(p2pChannel)
-                        if (g != null && g.clientList.isNotEmpty()) {
-                            // WifiP2pGroup lists the client while it is still associating.
-                            // Wait until the DHCP lease gives it an IP (or a short grace
-                            // period), then connect to that address.
-                            val leaseDeadline = System.currentTimeMillis() + 5000
-                            while (System.currentTimeMillis() < leaseDeadline) {
-                                val cur = p2pManager.requestGroupInfo(p2pChannel)
-                                val ip = try {
-                                    cur?.clientList?.firstOrNull()?.ipAddress?.hostAddress
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                                if (!ip.isNullOrBlank()) {
-                                    clientIp = ip
-                                    break
-                                }
-                                delay(200)
-                            }
-                            // Connect over IPv6 link-local (fe80::38) resolved by
-                            // P2pRouting.p2pDns() with the p2p interface scope.
-                            clientIp = "p2p-peer"
-                            Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
-                            delay(300)
+                        if (g != null && g.isGroupOwner && g.networkName == p2pInfo.ssid &&
+                            g.clientList.isNotEmpty()
+                        ) {
+                            p2pIface = g.getInterface() ?: p2pIface
+                            // WifiP2pGroup lists the client while it is still associating;
+                            // give it a short grace period to finish link setup.
+                            delay(1500)
+                            clientFound = true
+                            Log.i(TAG, "Receiver GO client joined: ${g.clientList}, iface=$p2pIface")
                             break
                         }
                         delay(200)
                     }
-                    clientIp
+                    if (!clientFound) {
+                        throw ExceptionWithMessage(
+                            "Timed out waiting for the P2P client",
+                            IllegalStateException("no client joined ${p2pInfo.ssid}"),
+                            R.string.error_p2p_failed
+                        )
+                    }
+                    "p2p-peer"
                 } else {
                     p2pFuture = CompletableDeferred()
                     val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
@@ -594,10 +605,6 @@ class P2pReceiverService : BaseP2pService() {
                     gatewayAddress ?: throw IllegalStateException("No P2P group owner address")
                 }
 
-                if (p2pInfo.receiverGo && P2pRouting.findP2pNetwork(this@P2pReceiverService) == null) {
-                    rootRoute = P2pRouting.addRootRoute(this@P2pReceiverService, hostAddress)
-                    Log.i(TAG, "P2P routing: ${P2pRouting.describeNetwork(this@P2pReceiverService)}, rootRoute=$rootRoute")
-                }
                 val hostPort = if (hostAddress.contains(':')) {
                     "[${hostAddress}]:${p2pInfo.port}"
                 } else {
@@ -610,7 +617,28 @@ class P2pReceiverService : BaseP2pService() {
                 // as it has acknowledged our final status, which is then no longer an error.
                 val received = AtomicBoolean(false)
 
-                val wsSession = client.webSocketSession("wss://${hostPort}/websocket")
+                val wsUrl = "wss://${hostPort}/websocket"
+                val wsSession = if (p2pInfo.receiverGo && !useLan) {
+                    // The Linux client may still be configuring fe80::38 right
+                    // after appearing in the group; retry the initial connect.
+                    var session: DefaultClientWebSocketSession? = null
+                    var lastError: Throwable? = null
+                    for (attempt in 1..5) {
+                        try {
+                            session = client.webSocketSession(wsUrl)
+                            break
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            lastError = e
+                            Log.w(TAG, "P2P WebSocket connect attempt $attempt failed", e)
+                            if (attempt < 4) delay(1000)
+                        }
+                    }
+                    session ?: throw (lastError ?: IllegalStateException("WebSocket connect failed"))
+                } else {
+                    client.webSocketSession(wsUrl)
+                }
 
                 val downloadJob = async {
                     val sendRequestPayload = sendRequestFuture.awaitWithTimeout(
@@ -1032,10 +1060,17 @@ private fun sameSubnet24(a: String, b: String): Boolean {
 
 private fun lanReachable(ip: String, port: Int): Boolean {
     return try {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(ip, port), 600)
-            true
+        val sslContext = SSLContext.getInstance("TLSv1.2")
+        val tm = FakeTrustManager()
+        sslContext.init(null, arrayOf(tm), SecureRandom())
+        Socket().use { raw ->
+            raw.connect(InetSocketAddress(ip, port), 600)
+            raw.soTimeout = 1200
+            (sslContext.socketFactory.createSocket(raw, ip, port, true) as SSLSocket).use { tls ->
+                tls.startHandshake()
+            }
         }
+        true
     } catch (_: Throwable) {
         false
     }

@@ -64,53 +64,20 @@ object P2pRouting {
     }
 
     /**
-     * Linux sender's fixed IPv6 address `<P2P /64 prefix>::38`, using the
-     * prefix Android assigned to the p2p interface. Lets the GO reach the
-     * Linux client without IPv4 DHCP/ARP.
-     */
-    fun p2pPeerIpv6(): String? {
-        try {
-            val ifs = NetworkInterface.getNetworkInterfaces() ?: return null
-            for (intf in Collections.list(ifs)) {
-                if (!intf.isUp) continue
-                val name = intf.name
-                if (!name.startsWith("p2p") || name.startsWith("p2p-dev")) continue
-                for (addr in Collections.list(intf.inetAddresses)) {
-                    if (addr !is Inet6Address) continue
-                    if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) continue
-                    val b = addr.address
-                    if (b.size != 16) continue
-                    val first = b[0].toInt() and 0xff
-                    if (!((first and 0xfe) == 0xfc || first == 0x20)) continue
-                    val out = ByteArray(16)
-                    System.arraycopy(b, 0, out, 0, 8)
-                    out[15] = 0x38
-                    val peer = java.net.InetAddress.getByAddress(out).hostAddress
-                    Log.i(TAG, "P2P IPv6 peer $peer (from $name)")
-                    return peer
-                }
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Cannot derive P2P IPv6 peer", e)
-        }
-        return null
-    }
-
-    /**
      * Scoped IPv6 link-local Inet6Address of the Linux sender (fe80::38 on the
-     * p2p interface). Link-local NDP works from the phone GO even when its
-     * IPv4 ARP/DHCP and the RA /64 route to the client fail.
+     * active p2p interface). Link-local NDP works from the phone GO even when
+     * its IPv4 ARP/DHCP and the RA /64 route to the client fail.
      */
-    fun p2pPeerLinkLocal(): Inet6Address? {
+    fun p2pPeerLinkLocal(ifaceName: String): Inet6Address? {
         try {
-            val name = p2pInterfaceName() ?: return null
-            val nif = NetworkInterface.getByName(name) ?: return null
+            val nif = NetworkInterface.getByName(ifaceName) ?: return null
+            if (!nif.isUp) return null
             val bytes = ByteArray(16)
             bytes[0] = 0xfe.toByte()
             bytes[1] = 0x80.toByte()
             bytes[15] = 0x38
             val addr = Inet6Address.getByAddress("p2p-peer", bytes, nif)
-            Log.i(TAG, "P2P link-local peer ${addr.hostAddress}%$name")
+            Log.i(TAG, "P2P link-local peer fe80::38 on $ifaceName")
             return addr
         } catch (e: Throwable) {
             Log.w(TAG, "Cannot build P2P link-local peer", e)
@@ -118,25 +85,14 @@ object P2pRouting {
         }
     }
 
-    fun p2pDns(): Dns = object : Dns {
+    /** Custom DNS used only for the scoped P2P connection. */
+    fun p2pDns(ifaceProvider: () -> String?): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            val addr = p2pPeerLinkLocal()
+            if (hostname != "p2p-peer") return Dns.SYSTEM.lookup(hostname)
+            val iface = ifaceProvider() ?: return emptyList()
+            val addr = p2pPeerLinkLocal(iface)
             return if (addr != null) listOf(addr) else emptyList()
         }
-    }
-
-    private fun p2pInterfaceName(): String? {
-        try {
-            val ifs = NetworkInterface.getNetworkInterfaces() ?: return null
-            for (intf in Collections.list(ifs)) {
-                if (!intf.isUp) continue
-                val name = intf.name
-                if (name.startsWith("p2p") && !name.startsWith("p2p-dev")) return name
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Cannot enumerate P2P interfaces", e)
-        }
-        return null
     }
 
     private fun hasP2pNetwork(context: Context): Boolean = findP2pNetwork(context) != null

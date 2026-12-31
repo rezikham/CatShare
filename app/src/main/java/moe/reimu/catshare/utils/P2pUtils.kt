@@ -5,6 +5,7 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.reimu.catshare.R
@@ -16,7 +17,7 @@ suspend fun WifiP2pManager.requestGroupInfo(channel: WifiP2pManager.Channel): Wi
     requestGroupInfo(channel) {
         groupInfoFuture.complete(it)
     }
-    return groupInfoFuture.await()
+    return withTimeoutOrNull(5000) { groupInfoFuture.await() }
 }
 
 @SuppressLint("MissingPermission")
@@ -54,7 +55,10 @@ suspend fun WifiP2pManager.createGroupSuspend(
     val l = P2pFutureActionListener()
     createGroup(channel, config, l)
     try {
-        l.deferred.await()
+        withTimeoutOrNull(6000) { l.deferred.await() }
+            ?: throw IllegalStateException("createGroup callback timed out")
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Throwable) {
         throw ExceptionWithMessage("Failed to create P2P group", e, R.string.error_p2p_failed)
     }
@@ -64,7 +68,10 @@ suspend fun WifiP2pManager.removeGroupSuspend(channel: WifiP2pManager.Channel) {
     val l = P2pFutureActionListener()
     removeGroup(channel, l)
     try {
-        l.deferred.await()
+        withTimeoutOrNull(5000) { l.deferred.await() }
+            ?: throw IllegalStateException("removeGroup callback timed out")
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Throwable) {
         throw ExceptionWithMessage("Failed to remove P2P group", e, R.string.error_p2p_failed)
     }
@@ -75,7 +82,10 @@ suspend fun WifiP2pManager.connectSuspend(channel: WifiP2pManager.Channel, confi
     val l = P2pFutureActionListener()
     connect(channel, config, l)
     try {
-        l.deferred.await()
+        withTimeoutOrNull(5000) { l.deferred.await() }
+            ?: throw IllegalStateException("connect callback timed out")
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Throwable) {
         throw ExceptionWithMessage("Failed to connect P2P", e, R.string.error_p2p_failed)
     }

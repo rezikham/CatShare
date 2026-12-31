@@ -11,5 +11,7 @@ data class DeviceInfo(
     /** Receiver's LAN IPv4 address, if it is on a Wi-Fi network reachable by the phone. */
     val lanIp: String? = null,
     /** Receiver explicitly asked to use the direct LAN path (catshare receive --lan). */
-    val preferLan: Boolean = false
+    val preferLan: Boolean = false,
+    /** This receiver can create the Wi-Fi Direct group itself (reverse-GO extension). */
+    val supportsReceiverGo: Boolean = false
 )

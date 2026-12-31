@@ -56,7 +56,8 @@ class GattServerService : Service() {
 
     private val localDeviceInfoLock = Object()
     private var localDeviceInfo = DeviceInfo(
-        0, BleSecurity.getEncodedPublicKey(), "02:00:00:00:00:00", BuildConfig.VERSION_CODE
+        0, BleSecurity.getEncodedPublicKey(), "02:00:00:00:00:00", BuildConfig.VERSION_CODE,
+        supportsReceiverGo = true
     )
     private var localDeviceStatusBytes = Json.encodeToString(localDeviceInfo).toByteArray()
 
@@ -367,10 +368,8 @@ class GattServerService : Service() {
     private fun updateMacAddress(mac: String) {
         Log.i(TAG, "Updating local MAC address to $mac")
         synchronized(localDeviceInfoLock) {
-            localDeviceInfo = DeviceInfo(
-                state = localDeviceInfo.state,
+            localDeviceInfo = localDeviceInfo.copy(
                 mac = mac,
-                key = localDeviceInfo.key,
                 catShare = BuildConfig.VERSION_CODE,
             )
             localDeviceStatusBytes = Json.encodeToString(localDeviceInfo).toByteArray()
