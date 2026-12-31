@@ -58,7 +58,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.reimu.catshare.AppSettings
 import moe.reimu.catshare.BuildConfig
-import moe.reimu.catshare.FakeTrustManager
+import moe.reimu.catshare.PinnedTrustManager
 import moe.reimu.catshare.MyApplication
 import moe.reimu.catshare.R
 import moe.reimu.catshare.exceptions.CancelledByUserException
@@ -445,7 +445,7 @@ class P2pReceiverService : BaseP2pService() {
             engine {
                 config {
                     val sslContext = SSLContext.getInstance("TLSv1.2")
-                    val tm = FakeTrustManager()
+                    val tm = PinnedTrustManager(p2pInfo.certFp)
                     sslContext.init(null, arrayOf(tm), SecureRandom())
 
                     connectTimeout(5, TimeUnit.SECONDS)
@@ -478,7 +478,7 @@ class P2pReceiverService : BaseP2pService() {
             sameSubnet24(localLanIp, senderLanIp)
         val useLan = senderLanIp != null && localLanIp != null &&
             (sameLanSubnet || p2pInfo.receiverGo) &&
-            lanReachable(senderLanIp, p2pInfo.port)
+            lanReachable(senderLanIp, p2pInfo.port, p2pInfo.certFp)
         Log.i(
             TAG,
             "local LAN IPv4=$localLanIp, sender LAN IPv4=$senderLanIp, useLan=$useLan"
@@ -627,7 +627,8 @@ class P2pReceiverService : BaseP2pService() {
                 // as it has acknowledged our final status, which is then no longer an error.
                 val received = AtomicBoolean(false)
 
-                val wsUrl = "wss://${hostPort}/websocket"
+                val authQuery = p2pInfo.auth?.let { "auth=$it" }
+                val wsUrl = "wss://${hostPort}/websocket" + (authQuery?.let { "?$it" } ?: "")
                 val wsSession = if (p2pInfo.receiverGo && !useLan) {
                     // The Linux client may still be configuring fe80::38 right
                     // after appearing in the group; retry the initial connect.
@@ -737,7 +738,8 @@ class P2pReceiverService : BaseP2pService() {
                         )
                     )
 
-                    val downloadUrl = "https://${hostPort}/download?taskId=${taskId}"
+                    val downloadUrl = "https://${hostPort}/download?taskId=${taskId}" +
+                        (authQuery?.let { "&$it" } ?: "")
                     var lastNotificationUpdate = System.nanoTime()
 
                     val files = client.prepareGet(downloadUrl).execute { downloadRes ->
@@ -1136,10 +1138,10 @@ private fun sameSubnet24(a: String, b: String): Boolean {
         pa[3] != pb[3] && pa[0] != 127
 }
 
-private fun lanReachable(ip: String, port: Int): Boolean {
+private fun lanReachable(ip: String, port: Int, certFp: String? = null): Boolean {
     return try {
         val sslContext = SSLContext.getInstance("TLSv1.2")
-        val tm = FakeTrustManager()
+        val tm = PinnedTrustManager(certFp)
         sslContext.init(null, arrayOf(tm), SecureRandom())
         Socket().use { raw ->
             raw.connect(InetSocketAddress(ip, port), 600)

@@ -258,6 +258,9 @@ class P2pSenderService : BaseP2pService() {
             null
         }
 
+        val authToken = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        var senderCertFp = ""
         val websocketConnectFuture = CompletableDeferred<Unit>()
         val handshakeCompleteFuture = CompletableDeferred<Unit>()
         val transferStartFuture = CompletableDeferred<Unit>()
@@ -272,6 +275,9 @@ class P2pSenderService : BaseP2pService() {
                     domains = listOf("127.0.0.1", "0.0.0.0", "localhost")
                 }
             }
+            val certBytes = keyStore.getCertificate("sampleAlias").encoded
+            senderCertFp = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(certBytes).joinToString("") { "%02x".format(it) }
 
             sslConnector(keyStore = keyStore,
                 keyAlias = "sampleAlias",
@@ -286,6 +292,15 @@ class P2pSenderService : BaseP2pService() {
 
             routing {
                 webSocket("/websocket") {
+                    if (call.request.queryParameters["auth"] != authToken) {
+                        Log.w(TAG, "Rejected WS request with bad auth token")
+                        call.respondText(
+                            "Forbidden",
+                            ContentType.Text.Plain,
+                            HttpStatusCode.Forbidden
+                        )
+                        return@webSocket
+                    }
                     Log.i(TAG, "Got WS request from ${call.request.local.remoteAddress}")
                     websocketConnectFuture.complete(Unit)
 
@@ -366,6 +381,14 @@ class P2pSenderService : BaseP2pService() {
                     TransferMonitor.setPhase(TransferPhase.TRANSFERRING)
                     transferStartFuture.complete(Unit)
 
+                    if (call.request.queryParameters["auth"] != authToken) {
+                        call.respondText(
+                            "Forbidden",
+                            ContentType.Text.Plain,
+                            HttpStatusCode.Forbidden
+                        )
+                        return@get
+                    }
                     if (call.request.queryParameters["taskId"] != taskIdStr) {
                         call.respondText(
                             "Task ID not found",
@@ -580,6 +603,8 @@ class P2pSenderService : BaseP2pService() {
                         catShare = BuildConfig.VERSION_CODE,
                         freq = groupFreq,
                         lanIp = if (useLan) localIp else null,
+                        auth = authToken,
+                        certFp = senderCertFp,
                     )
 
                     p2pInfoChar.write(

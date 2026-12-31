@@ -20,4 +20,8 @@ data class P2pInfo(
     val lanIp: String? = null,
     /** Sender asks this receiver to create the Wi-Fi Direct group (GO) on 5 GHz. */
     val receiverGo: Boolean = false,
+    /** One-time token required on the sender's WebSocket and download endpoints. */
+    val auth: String? = null,
+    /** SHA-256 hex fingerprint of the sender's TLS certificate. */
+    val certFp: String? = null,
 ) : Parcelable
