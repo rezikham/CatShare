@@ -98,7 +98,7 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.time.Duration
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import kotlin.math.min
@@ -754,6 +754,9 @@ class P2pReceiverService : BaseP2pService() {
                             }
                         }
                         val channel = downloadRes.bodyAsChannel()
+                        val downloadTotal = downloadRes.headers["Content-Length"]
+                            ?.toLongOrNull()?.takeIf { it > 0 } ?: totalSize
+                        val half = totalSize / 2
                         val tempArchive = File(
                             cacheDir, "incoming-${taskId}-${System.nanoTime()}.zip"
                         )
@@ -761,6 +764,7 @@ class P2pReceiverService : BaseP2pService() {
                             // Read the body directly in the coroutine instead of
                             // toInputStream(), which runs a runBlocking bridge per chunk.
                             var downloaded = 0L
+                            val copyStart = System.currentTimeMillis()
                             val copyBuf = ByteArray(4 * 1024 * 1024)
                             FileOutputStream(tempArchive).use { out ->
                                 while (true) {
@@ -769,13 +773,32 @@ class P2pReceiverService : BaseP2pService() {
                                     if (n <= 0) continue
                                     out.write(copyBuf, 0, n)
                                     downloaded += n
-                                    progress.update(downloaded)
+                                    val mapped = (downloaded.toDouble() / downloadTotal * half)
+                                        .toLong().coerceIn(0, half)
+                                    progress.update(mapped)
                                 }
                             }
-                            val received = ZipInputStream(
-                                BufferedInputStream(FileInputStream(tempArchive), 4 * 1024 * 1024)
-                            ).use { zipStream ->
-                                saveArchive(zipStream)
+                            val copyMs = System.currentTimeMillis() - copyStart
+                            val extractStart = System.currentTimeMillis()
+                            var lastProgressNs = 0L
+                            val received = saveArchiveFile(tempArchive) { done ->
+                                val nowNs = System.nanoTime()
+                                if (totalSize > 0 && nowNs - lastProgressNs >= 100_000_000L) {
+                                    lastProgressNs = nowNs
+                                    val mapped = half + (done.toDouble() / totalSize *
+                                        (totalSize - half)).toLong()
+                                    progress.update(mapped.coerceIn(0, totalSize))
+                                }
+                            }
+                            val extractMs = System.currentTimeMillis() - extractStart
+                            Log.i(TAG, "DOWNLOAD_TIMING bytes=$downloaded copy_ms=$copyMs " +
+                                "speed_mib_s=${downloaded / 1048576.0 / (copyMs.coerceAtLeast(1) / 1000.0)}")
+                            Log.i(TAG, "EXTRACT_TIMING extract_ms=$extractMs")
+                            try {
+                                File(filesDir, "last_timing.txt").writeText(
+                                    "bytes=$downloaded copy_ms=$copyMs extract_ms=$extractMs\n"
+                                )
+                            } catch (_: Throwable) {
                             }
                             progress.update(totalSize)
                             received
@@ -903,50 +926,57 @@ class P2pReceiverService : BaseP2pService() {
         }
     }
 
-    private fun saveArchive(
-        zipStream: ZipInputStream
+    private fun saveArchiveFile(
+        zipFile: File,
+        onBytes: (Long) -> Unit = {}
     ): List<ReceivedFile> {
         val receivedFiles = mutableListOf<ReceivedFile>()
         var processedSize = 0L
+        var readNs = 0L
+        var writeNs = 0L
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             // Disable validation as we only use the file name anyway
             dalvik.system.ZipPathValidator.setCallback(ZipPathValidatorCallback)
         }
 
-        while (true) {
-            val entry = zipStream.nextEntry ?: break
-            if (entry.isDirectory) {
-                continue
-            }
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
 
-            Log.d(P2pReceiverService.TAG, "Entry ${entry.name}")
+                Log.d(P2pReceiverService.TAG, "Entry ${entry.name} method=${entry.method}")
 
-            val entryFile = File(entry.name)
-            val values = createContentValues(entryFile)
-
-            try {
-                val uri = contentResolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
-                )
-                    ?: throw RuntimeException("Failed to write ${entryFile.name} to media store")
+                val entryFile = File(entry.name)
+                val values = createContentValues(entryFile)
 
                 try {
-                    val os = contentResolver.openOutputStream(uri)
-                        ?: throw RuntimeException("Failed to open ${entryFile.name}")
-                    val buffer = ByteArray(1024 * 1024 * 4)
+                    val uri = contentResolver.insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                    )
+                        ?: throw RuntimeException("Failed to write ${entryFile.name} to media store")
 
-                    // Buffer MediaStore writes; writes from ZipInputStream can be tiny.
-                    BufferedOutputStream(os, 4 * 1024 * 1024).use { out ->
-                        while (true) {
-                            val readLen = zipStream.read(buffer)
-                            if (readLen == -1) {
-                                break
+                    try {
+                        val os = contentResolver.openOutputStream(uri)
+                            ?: throw RuntimeException("Failed to open ${entryFile.name}")
+                        val buffer = ByteArray(1024 * 1024 * 4)
+
+                        zf.getInputStream(entry).use { input ->
+                            BufferedOutputStream(os, 4 * 1024 * 1024).use { out ->
+                                while (true) {
+                                    val r0 = System.nanoTime()
+                                    val readLen = input.read(buffer)
+                                    readNs += System.nanoTime() - r0
+                                    if (readLen == -1) break
+                                    val w0 = System.nanoTime()
+                                    out.write(buffer, 0, readLen)
+                                    writeNs += System.nanoTime() - w0
+                                    processedSize += readLen.toLong()
+                                    onBytes(processedSize)
+                                }
                             }
-                            out.write(buffer, 0, readLen)
-                            processedSize += readLen.toLong()
                         }
-                    }
 
                     receivedFiles.add(
                         ReceivedFile(
@@ -960,13 +990,20 @@ class P2pReceiverService : BaseP2pService() {
                     contentResolver.delete(uri, null, null)
                     throw e
                 }
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to receive ${entryFile.name}, stopping", e)
-                break
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to receive ${entryFile.name}, stopping", e)
+                    break
+                }
             }
         }
 
         Log.d(TAG, "Received ${receivedFiles.size} files")
+        try {
+            File(filesDir, "last_timing_io.txt").writeText(
+                "processed=$processedSize read_ms=${readNs / 1_000_000} write_ms=${writeNs / 1_000_000}\n"
+            )
+        } catch (_: Throwable) {
+        }
 
         return receivedFiles
     }
