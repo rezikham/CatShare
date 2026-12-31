@@ -532,7 +532,7 @@ class P2pReceiverService : BaseP2pService() {
                     // Wait for the Linux sender to associate as a client; it takes the
                     // fixed on-link address 192.168.49.38 (no DHCP needed).
                     var clientIp = "192.168.49.38"
-                    val deadline = System.currentTimeMillis() + 12000
+                    val deadline = System.currentTimeMillis() + 30000
                     while (System.currentTimeMillis() < deadline) {
                         val g = p2pManager.requestGroupInfo(p2pChannel)
                         if (g != null && g.clientList.isNotEmpty()) {
@@ -543,6 +543,8 @@ class P2pReceiverService : BaseP2pService() {
                             }
                             if (!ip.isNullOrBlank()) clientIp = ip
                             Log.i(TAG, "Receiver GO client joined: ${g.clientList}, using $clientIp")
+                            // Give the Linux client a moment to configure its static IP.
+                            delay(600)
                             break
                         }
                         delay(200)
