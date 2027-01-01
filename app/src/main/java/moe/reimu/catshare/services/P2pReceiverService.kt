@@ -805,7 +805,13 @@ class P2pReceiverService : BaseP2pService() {
                             var downloaded = 0L
                             val copyStart = System.currentTimeMillis()
                             val copyBuf = ByteArray(4 * 1024 * 1024)
-                            FileOutputStream(tempArchive).use { out ->
+                            // Buffer file writes: streamed (unknown-length) responses
+                            // can deliver small reads, and an unbuffered write per
+                            // read costs a syscall each time.
+                            java.io.BufferedOutputStream(
+                                FileOutputStream(tempArchive),
+                                4 * 1024 * 1024
+                            ).use { out ->
                                 while (true) {
                                     val n = channel.readAvailable(copyBuf, 0, copyBuf.size)
                                     if (n == -1) break
