@@ -496,7 +496,7 @@ class P2pReceiverService : BaseP2pService() {
                     val lanUrl = "wss://${senderLanIp}:${p2pInfo.port}/websocket" +
                         (authQuery?.let { "?$it" } ?: "")
                     try {
-                        lanWsSession = withTimeoutOrNull(1200) {
+                        lanWsSession = withTimeoutOrNull(600) {
                             client.webSocketSession(lanUrl)
                         }
                     } catch (e: CancellationException) {
