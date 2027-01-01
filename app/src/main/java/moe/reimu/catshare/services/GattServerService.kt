@@ -7,6 +7,7 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
@@ -90,11 +91,38 @@ class GattServerService : Service() {
     }
 
     private var gattServer: BluetoothGattServer? = null
+    private var advertiseWhenReady = false
 
     @SuppressLint("MissingPermission")
     private val gattServerCallback = object : BluetoothGattServerCallback() {
-        private val writeRequests =
-            ConcurrentHashMap<Pair<BluetoothDevice, Int>, Pair<ByteArray, Int>>()
+        private val preparedWrites = ConcurrentHashMap<BluetoothDevice, Pair<ByteArray, Int>>()
+
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (service.uuid != BleUtils.SERVICE_UUID) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.e(TAG, "Failed to add GATT service: status=$status")
+                stopSelf()
+                return
+            }
+            if (advertiseWhenReady) {
+                advertiseWhenReady = false
+                startAdvertising()
+            }
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothGatt.STATE_DISCONNECTED) {
+                preparedWrites.remove(device)
+            }
+        }
+
+        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            val pending = preparedWrites.remove(device)
+            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            if (execute && pending != null) {
+                handleP2pData(pending.first.copyOfRange(0, pending.second))
+            }
+        }
 
         override fun onCharacteristicReadRequest(
             device: BluetoothDevice,
@@ -134,30 +162,35 @@ class GattServerService : Service() {
                 return
             }
 
-            val key = Pair(device, requestId)
-
-            val writeReq = writeRequests.getOrPut(key) {
-                Pair(ByteArray(1024), 0)
-            }
-
-            System.arraycopy(value, 0, writeReq.first, offset, value.size)
-            val newLength = max(writeReq.second, offset + value.size)
-
-            val data = if (preparedWrite) {
-                writeRequests[key] = writeReq.copy(second = newLength)
+            if (preparedWrite) {
+                val current = preparedWrites[device]
+                val buffer = current?.first ?: ByteArray(max(1024, offset + value.size))
+                val size = max(current?.second ?: 0, offset + value.size)
+                if (buffer.size < size) {
+                    // Reallocate if a write exceeds the initial buffer.
+                    val grown = buffer.copyOf(max(size, buffer.size * 2))
+                    System.arraycopy(buffer, 0, grown, 0, buffer.size)
+                    System.arraycopy(value, 0, grown, offset, value.size)
+                    preparedWrites[device] = Pair(grown, size)
+                } else {
+                    System.arraycopy(value, 0, buffer, offset, value.size)
+                    preparedWrites[device] = Pair(buffer, size)
+                }
                 if (responseNeeded) {
-                    gattServer?.sendResponse(device, requestId, 0, 0, null)
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
                 }
                 return
-            } else {
-                writeRequests.remove(key)
-                writeReq.first.copyOfRange(0, newLength)
             }
 
             if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, 0, 0, null)
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
+            handleP2pData(value)
+        }
+    }
 
+    private fun handleP2pData(data: ByteArray) {
+        try {
             var p2pInfo: P2pInfo = JsonWithUnknownKeys.decodeFromString(data.decodeToString())
             val ecKey = p2pInfo.key
             if (ecKey != null) {
@@ -178,6 +211,8 @@ class GattServerService : Service() {
                 )
             }
             startService(P2pReceiverService.getIntent(this@GattServerService, p2pInfo))
+        } catch (e: Throwable) {
+            Log.w(TAG, "Ignoring malformed P2P handshake", e)
         }
     }
 
@@ -261,6 +296,28 @@ class GattServerService : Service() {
     }
 
     fun startAdv() {
+        // Register the GATT service first and advertise only after onServiceAdded,
+        // so a fast peer can never connect before the service exists.
+        if (gattServer != null) {
+            startAdvertising()
+            return
+        }
+        try {
+            val server = btManager.openGattServer(this, gattServerCallback)
+            gattServer = server
+            advertiseWhenReady = true
+            if (!server.addService(buildGattService())) {
+                Log.e(TAG, "addService rejected")
+                advertiseWhenReady = false
+                stopSelf()
+            }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Got SecurityException when setting up GATT", e)
+            stopSelf()
+        }
+    }
+
+    private fun startAdvertising() {
         val advertiser = btAdvertiser ?: return
 
         // The service-data UUID encodes 5 GHz capability (high byte) and the
@@ -317,10 +374,6 @@ class GattServerService : Service() {
             advertiser.startAdvertisingSet(
                 params, advData, scanRespData, null, null, 0, 0, advSetCallback
             )
-
-            gattServer = btManager.openGattServer(this, gattServerCallback).apply {
-                addService(buildGattService())
-            }
         } catch (e: SecurityException) {
             Log.e(TAG, "Got SecurityException when trying to advertise", e)
             stopSelf()

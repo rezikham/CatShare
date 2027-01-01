@@ -481,31 +481,49 @@ class P2pReceiverService : BaseP2pService() {
         // Wi-Fi to start Wi-Fi Direct.
         val sameLanSubnet = localLanIp != null && senderLanIp != null &&
             sameSubnet24(localLanIp, senderLanIp)
-        val useLan = senderLanIp != null && localLanIp != null &&
-            (sameLanSubnet || p2pInfo.receiverGo) &&
-            lanReachable(senderLanIp, p2pInfo.port, p2pInfo.certFp)
-        Log.i(
-            TAG,
-            "local LAN IPv4=$localLanIp, sender LAN IPv4=$senderLanIp, useLan=$useLan"
-        )
-
-        val p2pConfig = if (!useLan) {
-            if (p2pInfo.ssid.isBlank() || p2pInfo.psk.isEmpty()) {
-                throw ExceptionWithMessage(
-                    "P2pInfo has an empty SSID or passphrase",
-                    IllegalArgumentException("passphrase must be non-empty"),
-                    R.string.error_p2p_failed
-                )
-            }
-            if (p2pInfo.receiverGo) null else WifiP2pConfig.Builder()
-                .setNetworkName(p2pInfo.ssid)
-                .setPassphrase(p2pInfo.psk)
-                .build()
-        } else null
+        val lanCandidate = senderLanIp != null && localLanIp != null &&
+            (sameLanSubnet || p2pInfo.receiverGo)
+        val authQuery = p2pInfo.auth?.let { "auth=$it" }
 
         client.use { client ->
             var rootRoute: moe.reimu.catshare.utils.P2pRoute? = null
+            var useLan = false
             try {
+                // Use the real authenticated WebSocket as the LAN reachability
+                // test so the successful connection is reused for the transfer.
+                var lanWsSession: DefaultClientWebSocketSession? = null
+                if (lanCandidate) {
+                    val lanUrl = "wss://${senderLanIp}:${p2pInfo.port}/websocket" +
+                        (authQuery?.let { "?$it" } ?: "")
+                    try {
+                        lanWsSession = withTimeoutOrNull(1200) {
+                            client.webSocketSession(lanUrl)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "LAN WebSocket probe failed", e)
+                    }
+                    useLan = lanWsSession != null
+                }
+                Log.i(
+                    TAG,
+                    "local LAN IPv4=$localLanIp, sender LAN IPv4=$senderLanIp, useLan=$useLan"
+                )
+                val p2pConfig = if (!useLan) {
+                    if (p2pInfo.ssid.isBlank() || p2pInfo.psk.isEmpty()) {
+                        throw ExceptionWithMessage(
+                            "P2pInfo has an empty SSID or passphrase",
+                            IllegalArgumentException("passphrase must be non-empty"),
+                            R.string.error_p2p_failed
+                        )
+                    }
+                    if (p2pInfo.receiverGo) null else WifiP2pConfig.Builder()
+                        .setNetworkName(p2pInfo.ssid)
+                        .setPassphrase(p2pInfo.psk)
+                        .build()
+                } else null
+
                 val hostAddress: String = if (useLan) {
                     Log.i(TAG, "Using direct LAN path to $senderLanIp:${p2pInfo.port}")
                     senderLanIp!!
@@ -550,8 +568,12 @@ class P2pReceiverService : BaseP2pService() {
                         } catch (e: Throwable) {
                             lastError = e
                             Log.w(TAG, "Receiver createGroup failed", e)
+                            // Only remove a group if one actually exists; calling
+                            // removeGroup on a failed creation can cost up to 5s.
                             try {
-                                p2pManager.removeGroupSuspend(p2pChannel)
+                                if (p2pManager.requestGroupInfo(p2pChannel) != null) {
+                                    p2pManager.removeGroupSuspend(p2pChannel)
+                                }
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (_: Throwable) {
@@ -631,9 +653,8 @@ class P2pReceiverService : BaseP2pService() {
                 // as it has acknowledged our final status, which is then no longer an error.
                 val received = AtomicBoolean(false)
 
-                val authQuery = p2pInfo.auth?.let { "auth=$it" }
                 val wsUrl = "wss://${hostPort}/websocket" + (authQuery?.let { "?$it" } ?: "")
-                val wsSession = if (p2pInfo.receiverGo && !useLan) {
+                val wsSession = lanWsSession ?: if (p2pInfo.receiverGo && !useLan) {
                     // The Linux client may still be configuring fe80::38 right
                     // after appearing in the group. Try immediately with short
                     // deadlines and increasing backoff instead of a fixed sleep.
@@ -1148,24 +1169,6 @@ private fun sameSubnet24(a: String, b: String): Boolean {
     val pb = parseIpv4(b) ?: return false
     return pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2] &&
         pa[3] != pb[3] && pa[0] != 127
-}
-
-private fun lanReachable(ip: String, port: Int, certFp: String? = null): Boolean {
-    return try {
-        val sslContext = SSLContext.getInstance("TLSv1.2")
-        val tm = PinnedTrustManager(certFp)
-        sslContext.init(null, arrayOf(tm), SecureRandom())
-        Socket().use { raw ->
-            raw.connect(InetSocketAddress(ip, port), 600)
-            raw.soTimeout = 1200
-            (sslContext.socketFactory.createSocket(raw, ip, port, true) as SSLSocket).use { tls ->
-                tls.startHandshake()
-            }
-        }
-        true
-    } catch (_: Throwable) {
-        false
-    }
 }
 
 private fun formatDurationShort(seconds: Double): String {
