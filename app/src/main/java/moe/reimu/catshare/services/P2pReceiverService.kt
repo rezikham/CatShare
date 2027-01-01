@@ -276,7 +276,7 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private fun createPrepareNotification(description: String) =
-        createNotificationBuilder(R.drawable.ic_downloading, NotificationUtils.PROGRESS_CHAN_ID).setOngoing(true)
+        createNotificationBuilder(R.drawable.ic_downloading).setOngoing(true)
             .setContentTitle(getString(R.string.receiving)).setContentText(description)
             .build()
 
@@ -339,11 +339,11 @@ class P2pReceiverService : BaseP2pService() {
         )
 
         val n =
-            createNotificationBuilder(R.drawable.ic_downloading, NotificationUtils.PROGRESS_CHAN_ID)
+            createNotificationBuilder(R.drawable.ic_downloading)
                 .setContentTitle(getString(R.string.receiving))
                 .setSubText(senderName)
                 .addAction(R.drawable.ic_close, getString(android.R.string.cancel), cancelIntent)
-                .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
+                .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setShowWhen(false)
         var text = getString(R.string.preparing)
 
         if (processedSize != null) {

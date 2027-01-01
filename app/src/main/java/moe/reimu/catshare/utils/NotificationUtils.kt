@@ -11,7 +11,6 @@ object NotificationUtils {
     const val SENDER_CHAN_ID = "SENDER"
     const val RECEIVER_CHAN_ID = "RECEIVER"
     const val OTHER_CHAN_ID = "OTHER"
-    const val PROGRESS_CHAN_ID = "TRANSFER_PROGRESS"
 
     const val GATT_SERVER_FG_ID = 1
     const val RECEIVER_FG_ID = 2
@@ -37,10 +36,6 @@ object NotificationUtils {
                 OTHER_CHAN_ID,
                 NotificationManagerCompat.IMPORTANCE_DEFAULT
             ).setName("Other notifications").build(),
-            NotificationChannelCompat.Builder(
-                PROGRESS_CHAN_ID,
-                NotificationManagerCompat.IMPORTANCE_LOW
-            ).setName("Transfer progress").setDescription("Ongoing transfer progress").build(),
         )
 
         manager.createNotificationChannelsCompat(channels)

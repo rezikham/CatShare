@@ -779,7 +779,7 @@ class P2pSenderService : BaseP2pService() {
     ).build()
 
     private fun createPendingNotification(taskId: Int, targetName: String) =
-        createNotificationBuilder(R.drawable.ic_upload_file, NotificationUtils.PROGRESS_CHAN_ID)
+        createNotificationBuilder(R.drawable.ic_upload_file)
             .setSubText(targetName)
             .setContentTitle(getString(R.string.sending))
             .setContentText(getString(R.string.noti_transfer_progress_hint))
@@ -792,12 +792,13 @@ class P2pSenderService : BaseP2pService() {
         totalSize: Long,
         processedSize: Long
     ): Notification {
-        val n = createNotificationBuilder(R.drawable.ic_upload_file, NotificationUtils.PROGRESS_CHAN_ID)
+        val n = createNotificationBuilder(R.drawable.ic_upload_file)
             .setContentTitle(getString(R.string.sending))
             .setSubText(targetName)
             .addAction(createCancelSendingAction(taskId))
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setShowWhen(false)
             .setOngoing(true)
 
         val f1 = Formatter.formatShortFileSize(this, processedSize)
