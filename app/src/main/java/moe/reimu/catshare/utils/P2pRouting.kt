@@ -107,10 +107,10 @@ object P2pRouting {
                 val v4 = intf.inetAddresses.asSequence()
                     .filterIsInstance<Inet4Address>()
                     .firstOrNull() ?: continue
-                val isP2pName = name.startsWith("p2p")
+                val isP2pName = name.startsWith("p2p") && !name.startsWith("p2p-dev")
                 val isP2pSubnet = v4.hostAddress?.startsWith("192.168.49.") == true
                 if (isP2pName && isP2pSubnet) return name
-                if (isP2pName || isP2pSubnet) fallback = name
+                if (isP2pName) fallback = name
             }
             return fallback
         } catch (e: Throwable) {
@@ -124,17 +124,29 @@ object P2pRouting {
             val proc = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
-            val out = proc.inputStream.bufferedReader().readText()
+            val out = StringBuilder()
+            val reader = Thread {
+                try {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { out.append(it).append('\n') }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            reader.isDaemon = true
+            reader.start()
             val done = proc.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
             if (!done) {
-                proc.destroy()
+                proc.destroyForcibly()
+                reader.join(500)
                 return null
             }
+            reader.join(500)
             if (proc.exitValue() != 0) {
                 Log.w(TAG, "root command failed: $command -> $out")
                 null
             } else {
-                out.trim()
+                out.toString().trim()
             }
         } catch (e: Throwable) {
             Log.i(TAG, "root unavailable: ${e.message}")
@@ -151,20 +163,34 @@ object P2pRouting {
         if (hasP2pNetwork(context)) return null
         val parts = gateway.split(".")
         if (parts.size != 4) return null
-        val subnet = "${parts[0]}.${parts[1]}.${parts[2]}.0/24"
+        val octets = parts.map { it.toIntOrNull() ?: return null }
+        if (octets.any { it !in 0..255 }) return null
+        val subnet = "${octets[0]}.${octets[1]}.${octets[2]}.0/24"
         val iface = findP2pInterface() ?: run {
             Log.i(TAG, "No P2P interface found for root route")
             return null
         }
+        if (!Regex("^[A-Za-z0-9_.-]{1,32}$").matches(iface)) return null
         val tableOut = runRoot("ip route get 8.8.8.8 2>/dev/null") ?: return null
         val table = Regex("\\btable\\s+(\\S+)").find(tableOut)?.groupValues?.get(1) ?: "wlan0"
-        val result = runRoot("ip route replace $subnet dev $iface table $table")
+        if (!Regex("^[A-Za-z0-9_.-]{1,32}$").matches(table)) return null
+        // Never replace or later delete an existing route owned by someone else.
+        val existing = runRoot("ip route show $subnet table $table") ?: return null
+        if (existing.isNotBlank()) {
+            Log.i(TAG, "Route $subnet already exists in table $table; leaving it untouched")
+            return null
+        }
+        val result = runRoot("ip route add $subnet dev $iface table $table")
         if (result == null) return null
         Log.i(TAG, "Added route $subnet dev $iface table $table")
         return P2pRoute(iface, table, subnet)
     }
 
     fun removeRootRoute(route: P2pRoute) {
+        if (!Regex("^[A-Za-z0-9_.-]{1,32}$").matches(route.iface) ||
+            !Regex("^[A-Za-z0-9_.-]{1,32}$").matches(route.table) ||
+            !Regex("^[0-9.]+/24$").matches(route.subnet)
+        ) return
         runRoot("ip route del ${route.subnet} dev ${route.iface} table ${route.table}")
         Log.i(TAG, "Removed route ${route.subnet} dev ${route.iface} table ${route.table}")
     }

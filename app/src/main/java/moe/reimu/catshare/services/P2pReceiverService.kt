@@ -500,6 +500,7 @@ class P2pReceiverService : BaseP2pService() {
         client.use { client ->
             var rootRoute: moe.reimu.catshare.utils.P2pRoute? = null
             var useLan = false
+            var receiverCreatedGroup = false
             try {
                 // Use the real authenticated WebSocket as the LAN reachability
                 // test so the successful connection is reused for the transfer.
@@ -543,8 +544,9 @@ class P2pReceiverService : BaseP2pService() {
                     Log.i(TAG, "Creating receiver GO group on ${p2pInfo.freq ?: 5745} MHz")
                     val existing = p2pManager.requestGroupInfo(p2pChannel)
                     if (existing != null) {
-                        Log.i(TAG, "A P2P group already exists, trying to remove")
-                        p2pManager.removeGroupSuspend(p2pChannel)
+                        throw IllegalStateException(
+                            "Another Wi-Fi Direct group is already active: ${existing.networkName}"
+                        )
                     }
                     fun newBuilder() = WifiP2pConfig.Builder()
                         .setNetworkName(p2pInfo.ssid)
@@ -601,6 +603,7 @@ class P2pReceiverService : BaseP2pService() {
                             R.string.error_p2p_failed
                         )
                     }
+                    receiverCreatedGroup = true
                     p2pIface = active.getInterface()
                     Log.i(TAG, "Receiver GO created on frequency ${active.frequency}, iface=$p2pIface")
                     GattServerService.setGoFreq(active.frequency)
@@ -634,8 +637,9 @@ class P2pReceiverService : BaseP2pService() {
                     p2pFuture = CompletableDeferred()
                     val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
                     if (groupInfo != null) {
-                        Log.i(TAG, "A P2P group already exists, trying to remove")
-                        p2pManager.removeGroupSuspend(p2pChannel)
+                        throw IllegalStateException(
+                            "Another Wi-Fi Direct group is already active: ${groupInfo.networkName}"
+                        )
                     }
                     p2pManager.connectSuspend(p2pChannel, p2pConfig!!)
                     val (wifiP2pInfo, _) = p2pFuture.awaitWithTimeout(
@@ -985,8 +989,12 @@ class P2pReceiverService : BaseP2pService() {
             } finally {
                 GattServerService.setGoFreq(null)
                 if (!useLan) {
-                    p2pManager.removeGroup(p2pChannel, null)
-                    p2pManager.cancelConnect(p2pChannel, null)
+                    if (receiverCreatedGroup) {
+                        p2pManager.removeGroup(p2pChannel, null)
+                    } else {
+                        p2pManager.cancelConnect(p2pChannel, null)
+                        if (!p2pInfo.receiverGo) p2pManager.removeGroup(p2pChannel, null)
+                    }
                 }
                 rootRoute?.let { P2pRouting.removeRootRoute(it) }
             }

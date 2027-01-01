@@ -269,6 +269,7 @@ class P2pSenderService : BaseP2pService() {
         val statusFuture = CompletableDeferred<Pair<Int, String>>()
         val transferCompleteFuture = CompletableDeferred<Unit>()
         val wsCloseFuture = CompletableDeferred<Unit>()
+        var ownedGroup: WifiP2pGroup? = null
 
         val httpServer = embeddedServer(Netty, configure = {
             val keyStore = buildKeyStore {
@@ -553,8 +554,9 @@ class P2pSenderService : BaseP2pService() {
                     if (!useLan) {
                         val groupInfo = p2pManager.requestGroupInfo(p2pChannel)
                         if (groupInfo != null) {
-                            Log.i(TAG, "Removing existing group: $groupInfo")
-                            p2pManager.removeGroupSuspend(p2pChannel)
+                            throw IllegalStateException(
+                                "Another Wi-Fi Direct group is already active: ${groupInfo.networkName}"
+                            )
                         }
 
                         // Prefer the receiver's home channel so the laptop's single radio
@@ -608,6 +610,7 @@ class P2pSenderService : BaseP2pService() {
                         }
                         val activeGroup = createdGroup
                             ?: throw (lastError ?: IllegalStateException("Failed to create P2P group"))
+                        ownedGroup = activeGroup
                         groupFreq = activeGroup.frequency.takeIf { it > 0 }
                     }
 
@@ -637,8 +640,7 @@ class P2pSenderService : BaseP2pService() {
                 }
             }
 
-            try {
-                val transferJob = async {
+            val transferJob = async {
                     websocketConnectFuture.awaitWithTimeout(
                         Duration.ofSeconds(30),
                         "Waiting for WS connect",
@@ -680,16 +682,17 @@ class P2pSenderService : BaseP2pService() {
                 } else {
                     throw TimeoutException("Status timed out")
                 }
-            } finally {
+        } finally {
+            wsCloseFuture.complete(Unit)
+            val groupToRemove = ownedGroup
+            ownedGroup = null
+            if (groupToRemove != null) {
                 try {
                     p2pManager.removeGroupSuspend(p2pChannel)
                 } catch (e: Throwable) {
-                    // Ignore
-                    e.printStackTrace()
+                    Log.w(TAG, "Could not remove owned P2P group", e)
                 }
             }
-        } finally {
-            wsCloseFuture.complete(Unit)
             httpServer.stop(1000, 1000)
         }
     }

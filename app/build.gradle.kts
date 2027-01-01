@@ -16,7 +16,7 @@ android {
         applicationId = "moe.reimu.catshare"
         minSdk = 29
         targetSdk = 36
-        versionCode = 9
+        versionCode = 10
         versionName = "1.6"
     }
 
