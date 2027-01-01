@@ -229,16 +229,20 @@ class GattServerService : Service() {
             val ecKey = incoming.key
                 ?: throw IllegalArgumentException("P2P handshake missing public key")
             val cipher = BleSecurity.deriveSessionKey(ecKey)
-            val auth = cipher.decrypt(incoming.auth ?: throw IllegalArgumentException("missing auth"))
-            val certFp = cipher.decrypt(incoming.certFp ?: throw IllegalArgumentException("missing certFp"))
-            if (auth.length < 32 || certFp.length != 64) {
+            val bundle = cipher.decrypt(
+                incoming.enc ?: throw IllegalArgumentException("missing encrypted bundle")
+            )
+            val parts = bundle.split("\n")
+            if (parts.size != 5) throw IllegalArgumentException("malformed handshake bundle")
+            val (ssid, psk, mac, auth, certFp) = parts
+            if (ssid.isEmpty() || psk.isEmpty() || auth.length < 32 || certFp.length != 64) {
                 throw IllegalArgumentException("invalid auth credentials")
             }
             val p2pInfo = P2pInfo(
                 id = BleUtils.getSenderId(),
-                ssid = cipher.decrypt(incoming.ssid),
-                psk = cipher.decrypt(incoming.psk),
-                mac = cipher.decrypt(incoming.mac),
+                ssid = ssid,
+                psk = psk,
+                mac = mac,
                 port = incoming.port,
                 key = null,
                 catShare = BuildConfig.VERSION_CODE,

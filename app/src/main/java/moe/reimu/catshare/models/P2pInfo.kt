@@ -8,9 +8,9 @@ import kotlinx.serialization.Serializable
 @Parcelize
 data class P2pInfo(
     val id: String?,
-    val ssid: String,
-    val psk: String,
-    val mac: String,
+    val ssid: String = "",
+    val psk: String = "",
+    val mac: String = "",
     val port: Int,
     val key: String? = null,
     val catShare: Int? = null,
@@ -26,4 +26,6 @@ data class P2pInfo(
     val certFp: String? = null,
     /** Secure handshake version (2 = AES-GCM with encrypted token/pin). */
     val v: Int? = null,
+    /** Compact encrypted v2 credential bundle: ssid, psk, mac, auth, certFp. */
+    val enc: String? = null,
 ) : Parcelable

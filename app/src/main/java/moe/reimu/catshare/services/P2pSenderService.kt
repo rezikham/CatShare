@@ -615,19 +615,18 @@ class P2pSenderService : BaseP2pService() {
                     }
 
                     val cipher = BleSecurity.deriveSessionKey(rdInfo.key)
+                    // Keep the whole GATT write within one ATT MTU: one encrypted
+                    // bundle instead of five separately encrypted fields.
+                    val bundle = "$ssid\n$psk\n$p2pMac\n$authToken\n$senderCertFp"
                     val newP2pInfo = P2pInfo(
                         id = BleUtils.getSenderId(),
-                        ssid = cipher.encrypt(ssid),
-                        psk = cipher.encrypt(psk),
-                        mac = cipher.encrypt(p2pMac),
                         key = BleSecurity.getEncodedPublicKey(),
                         port = serverPort,
                         catShare = BuildConfig.VERSION_CODE,
                         freq = groupFreq,
                         lanIp = if (useLan) localIp else null,
-                        auth = cipher.encrypt(authToken),
-                        certFp = cipher.encrypt(senderCertFp),
                         v = 2,
+                        enc = cipher.encrypt(bundle),
                     )
 
                     p2pInfoChar.write(
