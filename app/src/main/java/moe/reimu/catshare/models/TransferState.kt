@@ -25,6 +25,10 @@ data class TransferState(
     val speedBytesPerSec: Long = 0L,
     val startedAtMs: Long = System.currentTimeMillis(),
     val finishedAtMs: Long = 0L,
+    /** Actual network transfer time (excluding archive extraction), milliseconds. */
+    val transferDurationMs: Long = 0L,
+    /** Archive extraction/save time after the network transfer, milliseconds. */
+    val extractDurationMs: Long = 0L,
     val localTaskId: Int? = null,
     val message: String? = null,
     val cancelledByRemote: Boolean = false,

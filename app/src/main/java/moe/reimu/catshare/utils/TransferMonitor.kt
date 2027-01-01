@@ -109,11 +109,15 @@ object TransferMonitor {
         receivedFiles: List<ReceivedFile> = emptyList(),
         partial: Boolean = false,
         message: String? = null,
+        transferDurationMs: Long = 0L,
+        extractDurationMs: Long = 0L,
     ) {
         val cur = _state.value ?: return
         _state.value = cur.copy(
             phase = TransferPhase.COMPLETED,
             finishedAtMs = System.currentTimeMillis(),
+            transferDurationMs = transferDurationMs,
+            extractDurationMs = extractDurationMs,
             transferredBytes = if (cur.totalBytes > 0) cur.totalBytes else cur.transferredBytes,
             speedBytesPerSec = 0,
             receivedFiles = receivedFiles,

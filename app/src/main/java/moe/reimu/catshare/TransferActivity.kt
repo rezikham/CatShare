@@ -394,8 +394,11 @@ private fun CompletedTransfer(state: TransferState, context: Context, onClose: (
 private fun CompletedSummaryCard(state: TransferState) {
     val context = LocalContext.current
     val elapsedMs = (state.finishedAtMs - state.startedAtMs).coerceAtLeast(1L)
+    // Speed and transfer time exclude archive extraction; show extraction separately.
+    val transferMs = state.transferDurationMs.takeIf { it > 0L } ?: elapsedMs
+    val extractMs = state.extractDurationMs
     val bytes = maxOf(state.totalBytes, state.transferredBytes)
-    val avgSpeed = if (bytes > 0) bytes * 1000L / elapsedMs else 0L
+    val avgSpeed = if (bytes > 0) bytes * 1000L / transferMs else 0L
     val fmt = { value: Long -> Formatter.formatShortFileSize(context, value) }
     Card(
         shape = MaterialTheme.shapes.large,
@@ -420,7 +423,7 @@ private fun CompletedSummaryCard(state: TransferState) {
                     stringResource(R.string.summary_files),
                 )
                 Metric(fmt(bytes), stringResource(R.string.summary_size))
-                Metric(formatDuration(elapsedMs / 1000.0), stringResource(R.string.summary_time))
+                Metric(formatDuration(transferMs / 1000.0), stringResource(R.string.summary_time))
                 Metric("${fmt(avgSpeed)}/s", stringResource(R.string.summary_speed))
             }
             Spacer(Modifier.height(10.dp))
@@ -429,6 +432,17 @@ private fun CompletedSummaryCard(state: TransferState) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (extractMs > 0L) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        R.string.summary_extract_time,
+                        formatDuration(extractMs / 1000.0),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

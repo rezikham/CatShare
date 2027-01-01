@@ -790,6 +790,8 @@ class P2pReceiverService : BaseP2pService() {
                         (authQuery?.let { "&$it" } ?: "")
                     var lastNotificationUpdate = System.nanoTime()
 
+                    var downloadMs = 0L
+                    var extractMs = 0L
                     val files = client.prepareGet(downloadUrl).execute { downloadRes ->
                         val progress = ProgressCounter(totalSize) { total, processed ->
                             TransferMonitor.updateProgress(processed, total)
@@ -838,6 +840,7 @@ class P2pReceiverService : BaseP2pService() {
                                 }
                             }
                             val copyMs = System.currentTimeMillis() - copyStart
+                            downloadMs = copyMs
                             if (!tempArchive.exists() || tempArchive.length() != downloaded) {
                                 Log.e(
                                     TAG,
@@ -856,13 +859,14 @@ class P2pReceiverService : BaseP2pService() {
                                     progress.update(mapped.coerceIn(0, totalSize))
                                 }
                             }
-                            val extractMs = System.currentTimeMillis() - extractStart
+                            val thisExtractMs = System.currentTimeMillis() - extractStart
+                            extractMs = thisExtractMs
                             Log.i(TAG, "DOWNLOAD_TIMING bytes=$downloaded copy_ms=$copyMs " +
                                 "speed_mib_s=${downloaded / 1048576.0 / (copyMs.coerceAtLeast(1) / 1000.0)}")
-                            Log.i(TAG, "EXTRACT_TIMING extract_ms=$extractMs")
+                            Log.i(TAG, "EXTRACT_TIMING extract_ms=$thisExtractMs")
                             try {
                                 File(filesDir, "last_timing.txt").writeText(
-                                    "bytes=$downloaded copy_ms=$copyMs extract_ms=$extractMs\n"
+                                    "bytes=$downloaded copy_ms=$copyMs extract_ms=$thisExtractMs\n"
                                 )
                             } catch (_: Throwable) {
                             }
@@ -876,21 +880,28 @@ class P2pReceiverService : BaseP2pService() {
                     if (files.isNotEmpty() && files.size == fileCount) {
                         TransferMonitor.complete(
                             receivedFiles = files,
-                            partial = false
+                            partial = false,
+                            transferDurationMs = downloadMs,
+                            extractDurationMs = extractMs,
                         )
                         val st = TransferMonitor.state.value
                         val bytesDone = maxOf(st?.totalBytes ?: 0L, st?.transferredBytes ?: 0L)
-                        val elapsedMs = ((st?.finishedAtMs ?: 0L) - (st?.startedAtMs ?: 0L))
-                            .coerceAtLeast(1L)
+                        val transferMs = downloadMs.coerceAtLeast(1L)
                         val summaryLine = if (st != null && bytesDone > 0) {
-                            val secs = elapsedMs / 1000.0
-                            val avgSpeed = (bytesDone * 1000.0 / elapsedMs).toLong()
-                            getString(
+                            val secs = transferMs / 1000.0
+                            val avgSpeed = (bytesDone * 1000.0 / transferMs).toLong()
+                            val transferLine = getString(
                                 R.string.summary_line,
                                 Formatter.formatShortFileSize(this@P2pReceiverService, bytesDone),
                                 formatDurationShort(secs),
                                 Formatter.formatShortFileSize(this@P2pReceiverService, avgSpeed)
                             )
+                            if (extractMs > 0) {
+                                transferLine + "\n" + getString(
+                                    R.string.summary_extract_line,
+                                    formatDurationShort(extractMs / 1000.0)
+                                )
+                            } else transferLine
                         } else null
                         notificationManager.notify(
                             Random.nextInt(), createCompletedNotification(
