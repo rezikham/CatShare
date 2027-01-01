@@ -258,8 +258,11 @@ class P2pReceiverService : BaseP2pService() {
         }
     }
 
-    private fun createNotificationBuilder(@DrawableRes icon: Int): NotificationCompat.Builder {
-        return NotificationCompat.Builder(this, NotificationUtils.RECEIVER_CHAN_ID)
+    private fun createNotificationBuilder(
+        @DrawableRes icon: Int,
+        channelId: String = NotificationUtils.RECEIVER_CHAN_ID
+    ): NotificationCompat.Builder {
+        return NotificationCompat.Builder(this, channelId)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setSmallIcon(icon).setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentIntent(
@@ -273,7 +276,7 @@ class P2pReceiverService : BaseP2pService() {
     }
 
     private fun createPrepareNotification(description: String) =
-        createNotificationBuilder(R.drawable.ic_downloading).setOngoing(true)
+        createNotificationBuilder(R.drawable.ic_downloading, NotificationUtils.PROGRESS_CHAN_ID).setOngoing(true)
             .setContentTitle(getString(R.string.receiving)).setContentText(description)
             .build()
 
@@ -336,10 +339,11 @@ class P2pReceiverService : BaseP2pService() {
         )
 
         val n =
-            createNotificationBuilder(R.drawable.ic_downloading).setContentTitle(getString(R.string.receiving))
+            createNotificationBuilder(R.drawable.ic_downloading, NotificationUtils.PROGRESS_CHAN_ID)
+                .setContentTitle(getString(R.string.receiving))
                 .setSubText(senderName)
                 .addAction(R.drawable.ic_close, getString(android.R.string.cancel), cancelIntent)
-                .setOngoing(true).setOnlyAlertOnce(true)
+                .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
         var text = getString(R.string.preparing)
 
         if (processedSize != null) {

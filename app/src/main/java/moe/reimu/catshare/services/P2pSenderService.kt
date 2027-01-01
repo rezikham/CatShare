@@ -749,8 +749,11 @@ class P2pSenderService : BaseP2pService() {
         }
     }
 
-    private fun createNotificationBuilder(@DrawableRes icon: Int): NotificationCompat.Builder {
-        return NotificationCompat.Builder(this, NotificationUtils.SENDER_CHAN_ID)
+    private fun createNotificationBuilder(
+        @DrawableRes icon: Int,
+        channelId: String = NotificationUtils.SENDER_CHAN_ID
+    ): NotificationCompat.Builder {
+        return NotificationCompat.Builder(this, channelId)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setSmallIcon(icon)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -776,7 +779,7 @@ class P2pSenderService : BaseP2pService() {
     ).build()
 
     private fun createPendingNotification(taskId: Int, targetName: String) =
-        createNotificationBuilder(R.drawable.ic_upload_file)
+        createNotificationBuilder(R.drawable.ic_upload_file, NotificationUtils.PROGRESS_CHAN_ID)
             .setSubText(targetName)
             .setContentTitle(getString(R.string.sending))
             .setContentText(getString(R.string.noti_transfer_progress_hint))
@@ -789,11 +792,12 @@ class P2pSenderService : BaseP2pService() {
         totalSize: Long,
         processedSize: Long
     ): Notification {
-        val n = createNotificationBuilder(R.drawable.ic_upload_file)
+        val n = createNotificationBuilder(R.drawable.ic_upload_file, NotificationUtils.PROGRESS_CHAN_ID)
             .setContentTitle(getString(R.string.sending))
             .setSubText(targetName)
             .addAction(createCancelSendingAction(taskId))
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setOngoing(true)
 
         val f1 = Formatter.formatShortFileSize(this, processedSize)
