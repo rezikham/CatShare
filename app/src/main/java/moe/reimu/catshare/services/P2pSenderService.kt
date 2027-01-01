@@ -620,7 +620,7 @@ class P2pSenderService : BaseP2pService() {
             try {
                 val transferJob = async {
                     websocketConnectFuture.awaitWithTimeout(
-                        Duration.ofSeconds(10),
+                        Duration.ofSeconds(30),
                         "Waiting for WS connect",
                         R.string.error_send_timeout_ws
                     )

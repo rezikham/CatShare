@@ -98,6 +98,7 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.zip.ZipFile
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -578,9 +579,8 @@ class P2pReceiverService : BaseP2pService() {
                             g.clientList.isNotEmpty()
                         ) {
                             p2pIface = g.getInterface() ?: p2pIface
-                            // WifiP2pGroup lists the client while it is still associating;
-                            // give it a short grace period to finish link setup.
-                            delay(1500)
+                            // WifiP2pGroup lists the client while it may still be
+                            // associating; connection retries below handle readiness.
                             clientFound = true
                             Log.i(TAG, "Receiver GO client joined: ${g.clientList}, iface=$p2pIface")
                             break
@@ -635,20 +635,28 @@ class P2pReceiverService : BaseP2pService() {
                 val wsUrl = "wss://${hostPort}/websocket" + (authQuery?.let { "?$it" } ?: "")
                 val wsSession = if (p2pInfo.receiverGo && !useLan) {
                     // The Linux client may still be configuring fe80::38 right
-                    // after appearing in the group; retry the initial connect.
+                    // after appearing in the group. Try immediately with short
+                    // deadlines and increasing backoff instead of a fixed sleep.
+                    val attemptTimeouts = longArrayOf(1200, 1500, 2000, 3000, 5000, 8000)
+                    val retryDelays = longArrayOf(100, 200, 400, 800, 1000, 0)
                     var session: DefaultClientWebSocketSession? = null
                     var lastError: Throwable? = null
-                    for (attempt in 1..5) {
+                    for (i in attemptTimeouts.indices) {
                         try {
-                            session = client.webSocketSession(wsUrl)
-                            break
+                            session = withTimeoutOrNull(attemptTimeouts[i]) {
+                                client.webSocketSession(wsUrl)
+                            }
+                            if (session != null) break
+                            lastError = TimeoutException("WebSocket connect timed out")
+                            Log.w(TAG, "P2P WebSocket connect attempt ${i + 1} timed out")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
                             lastError = e
-                            Log.w(TAG, "P2P WebSocket connect attempt $attempt failed", e)
-                            if (attempt < 4) delay(1000)
+                            Log.w(TAG, "P2P WebSocket connect attempt ${i + 1} failed", e)
                         }
+                        val retryDelay = retryDelays[i]
+                        if (retryDelay > 0) delay(retryDelay)
                     }
                     session ?: throw (lastError ?: IllegalStateException("WebSocket connect failed"))
                 } else {
