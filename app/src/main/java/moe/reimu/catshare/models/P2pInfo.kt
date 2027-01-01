@@ -24,4 +24,6 @@ data class P2pInfo(
     val auth: String? = null,
     /** SHA-256 hex fingerprint of the sender's TLS certificate. */
     val certFp: String? = null,
+    /** Secure handshake version (2 = AES-GCM with encrypted token/pin). */
+    val v: Int? = null,
 ) : Parcelable

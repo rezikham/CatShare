@@ -25,6 +25,7 @@ fun parseAllianceResult(result: ScanResult): ScannedDevice? {
     for ((uuid, data) in record.serviceData.entries) {
         when (data.size) {
             6 -> {
+                if (uuid.uuid != BleUtils.ADV_SERVICE_UUID) continue
                 // UUID contains brand and 5GHz flag
                 val buf = ByteBuffer.allocate(16)
                 buf.putLong(uuid.uuid.mostSignificantBits)
@@ -49,14 +50,15 @@ fun parseAllianceResult(result: ScanResult): ScannedDevice? {
                     }
                 }
 
-                val senderIdRaw = data[8].toInt().shl(8).or(data[9].toInt())
+                if (data.size < 26) continue
+                val senderIdRaw = (data[8].toInt() and 0xff).shl(8) or (data[9].toInt() and 0xff)
                 senderId = String.format("%04x", senderIdRaw)
 
                 var name = nameBuf.toByteArray().decodeToString()
-                if (name.last() == '\t') {
+                if (name.lastOrNull() == '\t') {
                     name = name.removeSuffix("\t") + "..."
                 }
-                deviceName = name
+                if (name.isNotEmpty()) deviceName = name
             }
         }
     }

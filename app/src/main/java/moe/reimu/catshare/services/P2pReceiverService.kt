@@ -168,6 +168,7 @@ class P2pReceiverService : BaseP2pService() {
     private val currentTaskLock = Object()
     private var currentJob: Job? = null
     private var currentTaskId: Int? = null
+    private val serviceJob = SupervisorJob()
 
     override fun onBind(intent: Intent): IBinder? {
         return null
@@ -182,13 +183,17 @@ class P2pReceiverService : BaseP2pService() {
             return START_NOT_STICKY
         }
 
+        @Suppress("DEPRECATION") val info = intent.getParcelableExtra<P2pInfo>("p2p_info")
+            ?: return START_NOT_STICKY
+        if (info.v != 2 || info.auth.isNullOrBlank() || info.certFp?.length != 64) {
+            Log.w(TAG, "Rejected receiver intent without secure v2 credentials")
+            return START_NOT_STICKY
+        }
         if (!MyApplication.getInstance().setBusy()) {
             Log.i(TAG, "Application is busy, skipping")
             NotificationUtils.showBusyToast(this)
             return START_NOT_STICKY
         }
-
-        val info = intent.getParcelableExtra<P2pInfo>("p2p_info") ?: return START_NOT_STICKY
         val localTaskId = Random.nextInt()
         TransferMonitor.startReceive(getString(R.string.nearby_device), localTaskId)
         try {
@@ -196,7 +201,7 @@ class P2pReceiverService : BaseP2pService() {
         } catch (e: Throwable) {
             Log.w(TAG, "Cannot open transfer screen from background", e)
         }
-        val job = CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        val job = CoroutineScope(Dispatchers.IO + serviceJob).launch {
             try {
                 startForeground(
                     NotificationUtils.RECEIVER_FG_ID,
@@ -232,6 +237,13 @@ class P2pReceiverService : BaseP2pService() {
             } finally {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 MyApplication.getInstance().clearBusy()
+                synchronized(currentTaskLock) {
+                    if (currentJob === coroutineContext[Job]) {
+                        currentJob = null
+                        currentTaskId = null
+                    }
+                }
+                stopSelfResult(startId)
             }
         }
 
@@ -712,17 +724,14 @@ class P2pReceiverService : BaseP2pService() {
                         isText = textContent != null
                     )
 
-                    val thumbPath = sendRequestPayload.optString("thumbnail")
-                    val bigPicture = if (thumbPath.isNotEmpty()) {
-                        val thumbUrl = "https://${hostPort}$thumbPath"
-                        Log.d(TAG, "Fetching thumbnail from $thumbUrl")
-
-                        val body = client.get(thumbUrl).bodyAsBytes()
-                        BitmapFactory.decodeByteArray(body, 0, body.size)
-                    } else null
+                    // Never download or decode a sender-supplied thumbnail
+                    // before the user has accepted the transfer.
+                    val bigPicture: Bitmap? = null
 
                     if (!AppSettings(this@P2pReceiverService).autoAccept) {
-                        // Ask user for confirmation (in-app screen and notification actions)
+                        // Register the response listener before posting the asking
+                        // notification so a fast accept/reject cannot be lost.
+                        val response = async { waitForAction(localTaskId) }
                         TransferMonitor.setPhase(TransferPhase.WAITING_FOR_ACCEPT)
                         updateNotification(
                             createAskingNotification(
@@ -737,8 +746,9 @@ class P2pReceiverService : BaseP2pService() {
                         )
 
                         val userResponse = withTimeoutOrNull(10000L) {
-                            waitForAction(localTaskId)
+                            response.await()
                         }
+                        if (userResponse == null) response.cancel()
 
                         if (userResponse != true) {
                             wsSession.sendStatusIgnoreException(
@@ -797,7 +807,7 @@ class P2pReceiverService : BaseP2pService() {
                         // system may evict cache files while a long transfer runs.
                         val tempDir = File(filesDir, "incoming").apply { mkdirs() }
                         val tempArchive = File(
-                            tempDir, "incoming-${taskId}-${System.nanoTime()}.zip"
+                            tempDir, "incoming-${Random.nextLong()}-${System.nanoTime()}.zip"
                         )
                         try {
                             // Read the body directly in the coroutine instead of
@@ -859,10 +869,10 @@ class P2pReceiverService : BaseP2pService() {
                         }
                     }
 
-                    if (files.isNotEmpty()) {
+                    if (files.isNotEmpty() && files.size == fileCount) {
                         TransferMonitor.complete(
                             receivedFiles = files,
-                            partial = files.size != fileCount
+                            partial = false
                         )
                         val st = TransferMonitor.state.value
                         val bytesDone = maxOf(st?.totalBytes ?: 0L, st?.transferredBytes ?: 0L)
@@ -886,6 +896,10 @@ class P2pReceiverService : BaseP2pService() {
                         received.set(true)
                         wsSession.sendStatusIgnoreException(99, taskId, 1, "ok")
                         delay(1000)
+                    } else if (files.isNotEmpty()) {
+                        throw IllegalStateException(
+                            "Incomplete transfer: saved ${files.size} of $fileCount files"
+                        )
                     } else {
                         throw IllegalStateException("Failed to receive any file")
                     }
@@ -908,7 +922,7 @@ class P2pReceiverService : BaseP2pService() {
                             val message = WebSocketMessage.fromText(text)
                                 ?: throw IllegalArgumentException("Failed to parse message")
 
-                            Log.d(TAG, "WS message: $message")
+                            Log.d(TAG, "WS message type=${message.type} name=${message.name}")
 
                             if (message.type != "action") {
                                 return@onReceiveCatching true// We only care about `action`
@@ -988,11 +1002,6 @@ class P2pReceiverService : BaseP2pService() {
         var readNs = 0L
         var writeNs = 0L
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // Disable validation as we only use the file name anyway
-            dalvik.system.ZipPathValidator.setCallback(ZipPathValidatorCallback)
-        }
-
         ZipFile(zipFile).use { zf ->
             val entries = zf.entries()
             while (entries.hasMoreElements()) {
@@ -1044,8 +1053,8 @@ class P2pReceiverService : BaseP2pService() {
                     throw e
                 }
                 } catch (e: Throwable) {
-                    Log.e(TAG, "Failed to receive ${entryFile.name}, stopping", e)
-                    break
+                    Log.e(TAG, "Failed to receive ${entryFile.name}", e)
+                    throw e
                 }
             }
         }
@@ -1067,10 +1076,17 @@ class P2pReceiverService : BaseP2pService() {
                 if (intent.getIntExtra("taskId", -1) != taskId) {
                     return
                 }
-
-                when (intent.action) {
-                    ACTION_ACCEPTED -> it.resume(true) { cause, _, _ -> }
-                    ACTION_DISMISSED -> it.resume(false) { cause, _, _ -> }
+                val answer = when (intent.action) {
+                    ACTION_ACCEPTED -> true
+                    ACTION_DISMISSED -> false
+                    else -> return
+                }
+                try {
+                    unregisterReceiver(this)
+                } catch (_: Throwable) {
+                }
+                if (it.isActive) {
+                    it.resume(answer) { cause, _, _ -> }
                 }
             }
         }
@@ -1081,7 +1097,10 @@ class P2pReceiverService : BaseP2pService() {
         })
 
         it.invokeOnCancellation {
-            unregisterReceiver(receiver)
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1099,8 +1118,13 @@ class P2pReceiverService : BaseP2pService() {
         Log.d(TAG, "onDestroy")
 
         if (internalReceiverRegistered) {
-            unregisterReceiver(internalReceiver)
+            try {
+                unregisterReceiver(internalReceiver)
+            } catch (_: Throwable) {
+            }
+            internalReceiverRegistered = false
         }
+        serviceJob.cancel()
     }
 
     private fun showTextCopiedToast() {

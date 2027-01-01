@@ -15,5 +15,7 @@ data class DeviceInfo(
     /** This receiver can create the Wi-Fi Direct group itself (reverse-GO extension). */
     val supportsReceiverGo: Boolean = false,
     /** Actual frequency (MHz) of the Wi-Fi Direct group once created. */
-    val goFreq: Int? = null
+    val goFreq: Int? = null,
+    /** Receiver supports the authenticated AES-GCM v2 handshake + token/pin. */
+    val supportsAuth: Boolean = false
 )

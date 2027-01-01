@@ -10,12 +10,15 @@ import android.bluetooth.le.ScanSettings
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.database.Cursor
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import moe.reimu.catshare.utils.BleUtils
@@ -38,18 +41,47 @@ class NearbyProvider : ContentProvider() {
     private var callback: ScanCallback? = null
     private var handler: Handler? = null
     private var stopScan: Runnable? = null
+    private var lastScanAt = 0L
 
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (!callerAllowed()) {
+            Log.w(TAG, "Rejected nearby discovery call from unauthorized uid ${Binder.getCallingUid()}")
+            return Bundle.EMPTY
+        }
         return when (method) {
             "scan" -> {
-                startScan()
+                val now = SystemClock.elapsedRealtime()
+                synchronized(lock) {
+                    if (now - lastScanAt >= MIN_SCAN_INTERVAL_MS) {
+                        lastScanAt = now
+                        startScan()
+                    }
+                }
                 Bundle.EMPTY
             }
             "devices" -> Bundle().apply { putString("json", devicesJson()) }
             else -> Bundle.EMPTY
         }
+    }
+
+    private fun callerAllowed(): Boolean {
+        val uid = Binder.getCallingUid()
+        if (uid == Process.myUid()) return true
+        val pm = context?.packageManager ?: return false
+        val pkgs = pm.getPackagesForUid(uid) ?: return false
+        for (pkg in pkgs) {
+            if (pkg == "com.android.intentresolver" || pkg == "com.google.android.intentresolver") {
+                val ai = try {
+                    pm.getApplicationInfo(pkg, 0)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if ((ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return true
+            }
+        }
+        return false
     }
 
     @SuppressLint("MissingPermission")
@@ -156,5 +188,6 @@ class NearbyProvider : ContentProvider() {
         private const val TAG = "NearbyProvider"
         private const val SCAN_DURATION_MS = 8_000L
         private const val FRESH_MS = 5_000L
+        private const val MIN_SCAN_INTERVAL_MS = 500L
     }
 }

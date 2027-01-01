@@ -164,6 +164,7 @@ class P2pSenderService : BaseP2pService() {
     private val currentTaskLock = Object()
     private var currentJob: Job? = null
     private var curreentTaskId: Int? = null
+    private var internalReceiverRegistered = false
 
     private lateinit var notificationManager: NotificationManagerCompat
 
@@ -185,6 +186,7 @@ class P2pSenderService : BaseP2pService() {
         registerInternalBroadcastReceiver(internalReceiver, IntentFilter().apply {
             addAction(ACTION_CANCEL_SENDING)
         })
+        internalReceiverRegistered = true
     }
 
     @Suppress("DEPRECATION")
@@ -313,7 +315,7 @@ class P2pSenderService : BaseP2pService() {
                                     ?: throw IllegalArgumentException("Invalid frame type")
                                 val message = WebSocketMessage.fromText(rawMessage.readText())
                                     ?: throw IllegalArgumentException("Failed to parse message")
-                                Log.d(P2pSenderService.TAG, "Incoming message: $message")
+                                Log.d(P2pSenderService.TAG, "Incoming message type=${message.type} name=${message.name}")
 
                                 when (message.type) {
                                     "action" -> {
@@ -378,9 +380,6 @@ class P2pSenderService : BaseP2pService() {
 
                 get("/download") {
                     Log.i(TAG, "Got download request from ${call.request.local.remoteAddress}")
-                    TransferMonitor.setPhase(TransferPhase.TRANSFERRING)
-                    transferStartFuture.complete(Unit)
-
                     if (call.request.queryParameters["auth"] != authToken) {
                         call.respondText(
                             "Forbidden",
@@ -397,6 +396,8 @@ class P2pSenderService : BaseP2pService() {
                         )
                         return@get
                     }
+                    TransferMonitor.setPhase(TransferPhase.TRANSFERRING)
+                    transferStartFuture.complete(Unit)
 
                     var processedSize = 0L
                     var lastProgressUpdate = 0L
@@ -406,6 +407,7 @@ class P2pSenderService : BaseP2pService() {
                     )
 
                     call.respondOutputStream(ContentType.Application.Zip, HttpStatusCode.OK) {
+                      try {
                         val cr = contentResolver
                         // ZipOutputStream emits many tiny deflate chunks; writing them
                         // straight to Ktor's output stream made the phone send small
@@ -480,6 +482,10 @@ class P2pSenderService : BaseP2pService() {
                             }
                         }
                         transferCompleteFuture.complete(Unit)
+                      } catch (e: Throwable) {
+                        transferCompleteFuture.completeExceptionally(e)
+                        throw e
+                      }
                     }
                 }
             }
@@ -523,6 +529,11 @@ class P2pSenderService : BaseP2pService() {
                     val rdInfo: DeviceInfo =
                         JsonWithUnknownKeys.decodeFromString(deviceInfoChar.read().value.decodeToString())
                     Log.i(TAG, "Remote device: $rdInfo")
+                    if (!rdInfo.supportsAuth || rdInfo.key == null) {
+                        throw IllegalStateException(
+                            "Receiver does not support authenticated CatShare transfers; update it first"
+                        )
+                    }
 
                     // If the phone and the receiver share the home Wi-Fi subnet, skip
                     // Wi-Fi Direct entirely and transfer over the home network. This
@@ -600,25 +611,20 @@ class P2pSenderService : BaseP2pService() {
                         groupFreq = activeGroup.frequency.takeIf { it > 0 }
                     }
 
-                    val cipher = rdInfo.key?.let {
-                        BleSecurity.deriveSessionKey(it)
-                    }
+                    val cipher = BleSecurity.deriveSessionKey(rdInfo.key)
                     val newP2pInfo = P2pInfo(
                         id = BleUtils.getSenderId(),
-                        ssid = cipher?.encrypt(ssid) ?: ssid,
-                        psk = cipher?.encrypt(psk) ?: psk,
-                        mac = cipher?.encrypt(p2pMac) ?: p2pMac,
-                        key = if (cipher != null) {
-                            BleSecurity.getEncodedPublicKey()
-                        } else {
-                            null
-                        },
+                        ssid = cipher.encrypt(ssid),
+                        psk = cipher.encrypt(psk),
+                        mac = cipher.encrypt(p2pMac),
+                        key = BleSecurity.getEncodedPublicKey(),
                         port = serverPort,
                         catShare = BuildConfig.VERSION_CODE,
                         freq = groupFreq,
                         lanIp = if (useLan) localIp else null,
-                        auth = authToken,
-                        certFp = senderCertFp,
+                        auth = cipher.encrypt(authToken),
+                        certFp = cipher.encrypt(senderCertFp),
+                        v = 2,
                     )
 
                     p2pInfoChar.write(
@@ -696,15 +702,15 @@ class P2pSenderService : BaseP2pService() {
             return START_NOT_STICKY
         }
 
+        @Suppress("DEPRECATION") val task = intent.getParcelableExtra<TaskInfo>("task")
+            ?: return START_NOT_STICKY
         if (!MyApplication.getInstance().setBusy()) {
             Log.i(TAG, "Application is busy, skipping")
             NotificationUtils.showBusyToast(this)
             return START_NOT_STICKY
         }
-
-        @Suppress("DEPRECATION") val task = intent.getParcelableExtra<TaskInfo>("task") ?: return START_NOT_STICKY
         TransferMonitor.startSend(task)
-        val job = CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        val job = CoroutineScope(Dispatchers.IO + serviceJob).launch {
             try {
                 startForeground(
                     NotificationUtils.SENDER_FG_ID,
@@ -747,6 +753,7 @@ class P2pSenderService : BaseP2pService() {
                     curreentTaskId = null
                     currentJob = null
                 }
+                stopSelfResult(startId)
             }
         }
 
@@ -756,6 +763,20 @@ class P2pSenderService : BaseP2pService() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private val serviceJob = SupervisorJob()
+
+    override fun onDestroy() {
+        if (internalReceiverRegistered) {
+            try {
+                unregisterReceiver(internalReceiver)
+            } catch (_: Throwable) {
+            }
+            internalReceiverRegistered = false
+        }
+        serviceJob.cancel()
+        super.onDestroy()
     }
 
     fun cancel(taskId: Int) {

@@ -14,7 +14,8 @@ class PinnedTrustManager(private val expectedSha256: String?) : X509TrustManager
     }
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
-        val expected = expectedSha256?.lowercase()?.takeIf { it.isNotEmpty() } ?: return
+        val expected = expectedSha256?.lowercase()?.takeIf { it.length == 64 }
+            ?: throw CertificateException("Missing pinned server certificate fingerprint")
         val leaf = chain.firstOrNull() ?: throw CertificateException("No server certificate")
         val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
         val got = digest.joinToString("") { "%02x".format(it) }

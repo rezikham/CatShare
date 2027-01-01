@@ -23,7 +23,7 @@ object BleUtils {
     }
 
     fun getSenderId(): String {
-        val senderIdRaw = RANDOM_DATA[0].toInt().shl(8).or(RANDOM_DATA[1].toInt())
+        val senderIdRaw = (RANDOM_DATA[0].toInt() and 0xff).shl(8) or (RANDOM_DATA[1].toInt() and 0xff)
         return String.format("%04x", senderIdRaw)
     }
 }

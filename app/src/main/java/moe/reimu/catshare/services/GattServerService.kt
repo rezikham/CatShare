@@ -58,7 +58,8 @@ class GattServerService : Service() {
     private val localDeviceInfoLock = Object()
     private var localDeviceInfo = DeviceInfo(
         0, BleSecurity.getEncodedPublicKey(), "02:00:00:00:00:00", BuildConfig.VERSION_CODE,
-        supportsReceiverGo = true
+        supportsReceiverGo = true,
+        supportsAuth = true
     )
     private var localDeviceStatusBytes = Json.encodeToString(localDeviceInfo).toByteArray()
 
@@ -95,7 +96,7 @@ class GattServerService : Service() {
 
     @SuppressLint("MissingPermission")
     private val gattServerCallback = object : BluetoothGattServerCallback() {
-        private val preparedWrites = ConcurrentHashMap<BluetoothDevice, Pair<ByteArray, Int>>()
+        private val preparedWrites = ConcurrentHashMap<BluetoothDevice, MutableMap<Int, ByteArray>>()
 
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
             if (service.uuid != BleUtils.SERVICE_UUID) return
@@ -117,10 +118,38 @@ class GattServerService : Service() {
         }
 
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
-            val pending = preparedWrites.remove(device)
-            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-            if (execute && pending != null) {
-                handleP2pData(pending.first.copyOfRange(0, pending.second))
+            val chunks = preparedWrites.remove(device)
+            if (!execute) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                return
+            }
+            var assembled: ByteArray? = null
+            if (chunks != null && chunks.isNotEmpty()) {
+                var total = 0
+                var offset = 0
+                var contiguous = true
+                for (chunkOffset in chunks.keys.sorted()) {
+                    if (chunkOffset != offset) { contiguous = false; break }
+                    val chunk = chunks[chunkOffset]!!
+                    offset += chunk.size
+                    total += chunk.size
+                }
+                if (contiguous && total in 1..MAX_HANDSHAKE_BYTES) {
+                    val out = ByteArray(total)
+                    var pos = 0
+                    for (chunkOffset in chunks.keys.sorted()) {
+                        val chunk = chunks[chunkOffset]!!
+                        System.arraycopy(chunk, 0, out, pos, chunk.size)
+                        pos += chunk.size
+                    }
+                    assembled = out
+                }
+            }
+            if (assembled == null) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, 0, null)
+            } else {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                handleP2pData(assembled)
             }
         }
 
@@ -163,21 +192,22 @@ class GattServerService : Service() {
             }
 
             if (preparedWrite) {
-                val current = preparedWrites[device]
-                val buffer = current?.first ?: ByteArray(max(1024, offset + value.size))
-                val size = max(current?.second ?: 0, offset + value.size)
-                if (buffer.size < size) {
-                    // Reallocate if a write exceeds the initial buffer.
-                    val grown = buffer.copyOf(max(size, buffer.size * 2))
-                    System.arraycopy(buffer, 0, grown, 0, buffer.size)
-                    System.arraycopy(value, 0, grown, offset, value.size)
-                    preparedWrites[device] = Pair(grown, size)
-                } else {
-                    System.arraycopy(value, 0, buffer, offset, value.size)
-                    preparedWrites[device] = Pair(buffer, size)
+                if (offset < 0 || value.isEmpty() || offset + value.size > MAX_HANDSHAKE_BYTES) {
+                    if (responseNeeded) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, 0, null)
+                    }
+                    return
                 }
+                val chunks = preparedWrites.getOrPut(device) { mutableMapOf() }
+                chunks[offset] = value.copyOf()
                 if (responseNeeded) {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                }
+                return
+            }
+            if (value.isEmpty() || value.size > MAX_HANDSHAKE_BYTES) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, 0, null)
                 }
                 return
             }
@@ -191,25 +221,34 @@ class GattServerService : Service() {
 
     private fun handleP2pData(data: ByteArray) {
         try {
-            var p2pInfo: P2pInfo = JsonWithUnknownKeys.decodeFromString(data.decodeToString())
-            val ecKey = p2pInfo.key
-            if (ecKey != null) {
-                val cipher = BleSecurity.deriveSessionKey(ecKey)
-                p2pInfo = P2pInfo(
-                    id = BleUtils.getSenderId(),
-                    ssid = cipher.decrypt(p2pInfo.ssid),
-                    psk = cipher.decrypt(p2pInfo.psk),
-                    mac = cipher.decrypt(p2pInfo.mac),
-                    port = p2pInfo.port,
-                    key = null,
-                    catShare = BuildConfig.VERSION_CODE,
-                    freq = p2pInfo.freq,
-                    lanIp = p2pInfo.lanIp,
-                    receiverGo = p2pInfo.receiverGo,
-                    auth = p2pInfo.auth,
-                    certFp = p2pInfo.certFp,
-                )
+            val incoming: P2pInfo = JsonWithUnknownKeys.decodeFromString(data.decodeToString())
+            if (incoming.v != 2) {
+                Log.w(TAG, "Rejecting legacy unauthenticated P2P handshake (update sender)")
+                return
             }
+            val ecKey = incoming.key
+                ?: throw IllegalArgumentException("P2P handshake missing public key")
+            val cipher = BleSecurity.deriveSessionKey(ecKey)
+            val auth = cipher.decrypt(incoming.auth ?: throw IllegalArgumentException("missing auth"))
+            val certFp = cipher.decrypt(incoming.certFp ?: throw IllegalArgumentException("missing certFp"))
+            if (auth.length < 32 || certFp.length != 64) {
+                throw IllegalArgumentException("invalid auth credentials")
+            }
+            val p2pInfo = P2pInfo(
+                id = BleUtils.getSenderId(),
+                ssid = cipher.decrypt(incoming.ssid),
+                psk = cipher.decrypt(incoming.psk),
+                mac = cipher.decrypt(incoming.mac),
+                port = incoming.port,
+                key = null,
+                catShare = BuildConfig.VERSION_CODE,
+                freq = incoming.freq,
+                lanIp = incoming.lanIp,
+                receiverGo = incoming.receiverGo,
+                auth = auth,
+                certFp = certFp,
+                v = 2,
+            )
             startService(P2pReceiverService.getIntent(this@GattServerService, p2pInfo))
         } catch (e: Throwable) {
             Log.w(TAG, "Ignoring malformed P2P handshake", e)
@@ -219,6 +258,14 @@ class GattServerService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        BleSecurity.rotateKeyPair()
+        synchronized(localDeviceInfoLock) {
+            localDeviceInfo = localDeviceInfo.copy(
+                key = BleSecurity.getEncodedPublicKey(),
+                supportsAuth = true,
+            )
+            localDeviceStatusBytes = Json.encodeToString(localDeviceInfo).toByteArray()
+        }
 
         if (!checkBluetoothPermissions()) {
             stopSelf()
@@ -441,6 +488,7 @@ class GattServerService : Service() {
     }
 
     companion object {
+        private const val MAX_HANDSHAKE_BYTES = 64 * 1024
         @Volatile
         private var instance: GattServerService? = null
 

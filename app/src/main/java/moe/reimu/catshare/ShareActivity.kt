@@ -159,7 +159,11 @@ class ShareActivity : ComponentActivity() {
         }
 
         Log.i(TAG, "Shared ${fileInfos.size} files")
-        val shortcutTarget = DeviceShortcuts.resolve(this, intent)
+        // Live-target extras from the sharesheet hook must never auto-send
+        // without a tap. Normal Direct Share shortcut taps may auto-advance
+        // only to a unique matching device.
+        val liveTarget = intent.getBooleanExtra(DeviceShortcuts.EXTRA_LIVE, false)
+        val shortcutTarget = if (liveTarget) null else DeviceShortcuts.resolve(this, intent)
 
         ShizukuUtils.bindService()
 
@@ -284,9 +288,10 @@ fun ShareActivityContent(files: List<FileInfo>, shortcutTarget: KnownDevice? = n
 
     // Direct Share chip: as soon as the remembered device answers a BLE scan,
     // start sending without making the user tap through the picker again.
-    val shortcutMatch = shortcutTarget?.let { target ->
-        discoveredDevices.firstOrNull { KnownDevices.matches(target, it) }
-    }
+    val shortcutMatches = shortcutTarget?.let { target ->
+        discoveredDevices.filter { KnownDevices.matches(target, it) }
+    } ?: emptyList()
+    val shortcutMatch = shortcutMatches.singleOrNull()
     LaunchedEffect(shortcutMatch, shortcutTarget) {
         if (shortcutTarget != null && shortcutMatch != null && !autoStarted) {
             autoStarted = true
@@ -328,7 +333,7 @@ fun ShareActivityContent(files: List<FileInfo>, shortcutTarget: KnownDevice? = n
                 start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp
             ),
         ) {
-            if (shortcutTarget != null && shortcutMatch == null) {
+            if (shortcutTarget != null && shortcutMatches.isEmpty()) {
                 item {
                     ScanningCard(
                         text = stringResource(R.string.looking_for_device, shortcutTarget.name)
