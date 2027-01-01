@@ -591,6 +591,7 @@ class P2pReceiverService : BaseP2pService() {
                     }
                     p2pIface = active.getInterface()
                     Log.i(TAG, "Receiver GO created on frequency ${active.frequency}, iface=$p2pIface")
+                    GattServerService.setGoFreq(active.frequency)
                     // Wait for the Linux sender to associate as a client. It
                     // configures fe80::38 and connects over scoped link-local IPv6.
                     var clientFound = false
@@ -962,6 +963,7 @@ class P2pReceiverService : BaseP2pService() {
                     }
                 }
             } finally {
+                GattServerService.setGoFreq(null)
                 if (!useLan) {
                     p2pManager.removeGroup(p2pChannel, null)
                     p2pManager.cancelConnect(p2pChannel, null)

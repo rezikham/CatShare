@@ -218,6 +218,7 @@ class GattServerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
 
         if (!checkBluetoothPermissions()) {
             stopSelf()
@@ -396,6 +397,7 @@ class GattServerService : Service() {
     @SuppressLint("MissingPermission")
     override fun onDestroy() {
         super.onDestroy()
+        if (instance === this) instance = null
         if (internalReceiverRegistered) {
             unregisterReceiver(internalReceiver)
         }
@@ -420,6 +422,13 @@ class GattServerService : Service() {
         gattServer = null
     }
 
+    private fun setGoFreqInternal(freq: Int?) {
+        synchronized(localDeviceInfoLock) {
+            localDeviceInfo = localDeviceInfo.copy(goFreq = freq)
+            localDeviceStatusBytes = Json.encodeToString(localDeviceInfo).toByteArray()
+        }
+    }
+
     private fun updateMacAddress(mac: String) {
         Log.i(TAG, "Updating local MAC address to $mac")
         synchronized(localDeviceInfoLock) {
@@ -432,6 +441,14 @@ class GattServerService : Service() {
     }
 
     companion object {
+        @Volatile
+        private var instance: GattServerService? = null
+
+        /** Publish the actual Wi-Fi Direct frequency so the Linux sender can join it. */
+        fun setGoFreq(freq: Int?) {
+            instance?.setGoFreqInternal(freq)
+        }
+
         fun getIntent(context: Context): Intent {
             return Intent(context, GattServerService::class.java)
         }

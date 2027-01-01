@@ -13,5 +13,7 @@ data class DeviceInfo(
     /** Receiver explicitly asked to use the direct LAN path (catshare receive --lan). */
     val preferLan: Boolean = false,
     /** This receiver can create the Wi-Fi Direct group itself (reverse-GO extension). */
-    val supportsReceiverGo: Boolean = false
+    val supportsReceiverGo: Boolean = false,
+    /** Actual frequency (MHz) of the Wi-Fi Direct group once created. */
+    val goFreq: Int? = null
 )
