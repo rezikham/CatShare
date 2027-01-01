@@ -635,7 +635,10 @@ class P2pSenderService : BaseP2pService() {
                         R.string.error_send_timeout_handshake
                     )
                     transferCompleteFuture.await()
-                    withTimeoutOrNull(5000L) {
+                    // The zip writer can finish before the last buffered bytes
+                    // actually reach the receiver, especially for multi-GB files;
+                    // give the receiver's status confirmation enough time.
+                    withTimeoutOrNull(30000L) {
                         statusFuture.await()
                     }
                 }
