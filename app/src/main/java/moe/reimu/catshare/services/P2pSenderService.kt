@@ -421,6 +421,9 @@ class P2pSenderService : BaseP2pService() {
                                 }
 
                                 val buffer = ByteArray(1024 * 1024 * 4)
+                                var readNs = 0L
+                                var writeNs = 0L
+                                val sendStarted = System.currentTimeMillis()
                                 for ((i, rf) in task.files.withIndex()) {
                                     cr.openInputStream(rf.uri)!!.use { ist ->
                                         if (isAlreadyCompressed(rf.name)) {
@@ -431,11 +434,15 @@ class P2pSenderService : BaseP2pService() {
                                         zo.putNextEntry(ZipEntry("$i/${rf.name}"))
 
                                         while (true) {
+                                            val tr = System.nanoTime()
                                             val readLen = ist.read(buffer)
+                                            readNs += System.nanoTime() - tr
                                             if (readLen == -1) {
                                                 break
                                             }
+                                            val tw = System.nanoTime()
                                             zo.write(buffer, 0, readLen)
+                                            writeNs += System.nanoTime() - tw
                                             processedSize += readLen.toLong()
 
                                             // Update the in-app progress screen smoothly.
@@ -463,6 +470,13 @@ class P2pSenderService : BaseP2pService() {
                                         zo.closeEntry()
                                     }
                                 }
+                                val totalMs = System.currentTimeMillis() - sendStarted
+                                Log.i(
+                                    TAG,
+                                    "SEND_TIMING bytes=$processedSize total_ms=$totalMs " +
+                                        "read_ms=${readNs / 1_000_000} write_ms=${writeNs / 1_000_000} " +
+                                        "mib_s=${processedSize / 1048576.0 / (totalMs.coerceAtLeast(1) / 1000.0)}"
+                                )
                             }
                         }
                         transferCompleteFuture.complete(Unit)
