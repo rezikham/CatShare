@@ -202,6 +202,7 @@ class P2pReceiverService : BaseP2pService() {
             Log.w(TAG, "Cannot open transfer screen from background", e)
         }
         val job = CoroutineScope(Dispatchers.IO + serviceJob).launch {
+            acquireRadioLocks()
             try {
                 startForeground(
                     NotificationUtils.RECEIVER_FG_ID,
@@ -235,6 +236,7 @@ class P2pReceiverService : BaseP2pService() {
                     createFailedNotification(e)
                 )
             } finally {
+                releaseRadioLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 MyApplication.getInstance().clearBusy()
                 synchronized(currentTaskLock) {

@@ -713,6 +713,7 @@ class P2pSenderService : BaseP2pService() {
         }
         TransferMonitor.startSend(task)
         val job = CoroutineScope(Dispatchers.IO + serviceJob).launch {
+            acquireRadioLocks()
             try {
                 startForeground(
                     NotificationUtils.SENDER_FG_ID,
@@ -749,6 +750,7 @@ class P2pSenderService : BaseP2pService() {
                     createFailedNotification(task.device.name, e)
                 )
             } finally {
+                releaseRadioLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 MyApplication.getInstance().clearBusy()
                 synchronized(currentTaskLock) {
